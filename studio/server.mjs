@@ -11,6 +11,7 @@
 //   POST /api/export/<id>            分段缓存导出（后台任务）；GET /api/job；POST /api/job/cancel
 //   POST /api/brief/<id>             写制作单 brief.md；POST /api/tasks/<id> 写修改单 tasks.md
 //   POST /api/claude/<id> {kind:"tasks"|"brief"}  在后台调用 Claude Code 处理批注 / 按制作单做；GET /api/claude 进度；POST /api/claude/cancel
+//   GET  /api/live/<id>              实时预览：场景代码一变就重新打包这支片的场景（编辑器热替换），并报告 film.json 是否变了
 //   GET/POST /api/prefs              用户偏好：预选风格、预选 skill（studio/prefs.json，不进 git）
 //   GET  /api/library, /api/skills   风格库与 skill 列表（只读）
 // 只监听 127.0.0.1。
@@ -25,6 +26,7 @@ import { loadConfig, ROOT } from "./lib/config.mjs";
 import { blankFilm, filmDir, filmPath, filmScenes, listFilms, readFilm, safeId, sizeFor, writeFilm, writeRegistry } from "./lib/films.mjs";
 import { writeBrief, writeTasks } from "./lib/brief.mjs";
 import { runClaude } from "./lib/agent.mjs";
+import { liveStatus } from "./lib/live.mjs";
 
 const run = promisify(execFile);
 const root = ROOT;
@@ -34,13 +36,6 @@ process.env.TMP = process.env.TEMP = process.env.TMPDIR = tmp;
 fs.mkdirSync(path.join(root, "films"), { recursive: true });
 writeRegistry();
 
-// 预览用的界面包含所有场景代码。Claude 新写或改了场景后，要重新打包界面，编辑器才看得到
-let uiVersion = Date.now();
-const rebuildUI = async () => {
-  writeRegistry();
-  try { await run(process.execPath, [path.join(root, "studio/build-ui.mjs")], { cwd: root }); uiVersion = Date.now(); return true; }
-  catch (e) { console.error("界面打包失败：", e.stderr || e.message); return false; }
-};
 
 const PREFS = path.join(root, "studio", "prefs.json");
 const readPrefs = () => { try { return JSON.parse(fs.readFileSync(PREFS, "utf8")); } catch { return { styles: [], skills: [] }; } };
@@ -70,7 +65,7 @@ function newId(title) {
 
 let job = null;
 let agent = null;
-const publicAgent = (a) => a && { uiVersion: a.uiVersion, id: a.id, film: a.film, kind: a.kind, status: a.status, phase: a.phase, progress: a.p, done: a.done, total: a.total, steps: a.steps, startedAt: a.startedAt, log: a.lines.slice(-30), error: a.error, summary: a.summary, cost: a.cost };
+const publicAgent = (a) => a && { id: a.id, film: a.film, kind: a.kind, status: a.status, phase: a.phase, progress: a.p, done: a.done, total: a.total, steps: a.steps, startedAt: a.startedAt, log: a.lines.slice(-30), error: a.error, summary: a.summary, cost: a.cost };
 const publicJob = (j) => j && { id: j.id, film: j.film, status: j.status, phase: j.phase, progress: j.p, log: j.lines.slice(-40), result: j.result, error: j.error };
 
 const server = http.createServer(async (req, res) => {
@@ -82,12 +77,14 @@ const server = http.createServer(async (req, res) => {
     if (p === "/favicon.ico") return serveFile(req, res, path.join(root, "studio/assets/icon.ico"));
     if (p.startsWith("/assets/")) return serveFile(req, res, inside(path.join(root, "studio/assets"), p.slice(8)));
     if (p.startsWith("/ui/")) return serveFile(req, res, inside(path.join(root, "studio/ui/dist"), p.slice(4)));
+    if (p.startsWith("/live/")) return serveFile(req, res, inside(path.join(root, ".cache/live"), p.slice(6)));
     if (p.startsWith("/out/")) return serveFile(req, res, inside(path.join(root, "out"), p.slice(5)));
     if (p.startsWith("/library/")) {
       const [, , g, f] = p.split("/"); const file = styleImage(cfg.styleLibrary, g, f);
       return file ? serveFile(req, res, file) : send(res, 404, { error: "无图" });
     }
     let m;
+    if ((m = /^\/api\/live\/([^/]+)$/.exec(p))) return send(res, 200, liveStatus(root, safeId(m[1])));
     if (p === "/api/films" && req.method === "GET") return send(res, 200, { films: listFilms() });
     if (p === "/api/films" && req.method === "POST") {
       const b = await body(req), prefs = readPrefs();
@@ -159,10 +156,10 @@ const server = http.createServer(async (req, res) => {
         writeFilm(id, film); writeTasks(id, film);
       } else writeBrief(id, film, cfg);
       agent = { id: Date.now().toString(36), film: id, kind, status: "running", phase: "启动 Claude…", p: 0.02, lines: [], error: null, cancelled: false };
-      runClaude(root, id, kind, cfg, agent).then(async () => { const ok = await rebuildUI(); agent.uiVersion = uiVersion; if (agent.status === "building") { agent.status = "done"; agent.phase = "完成"; agent.p = 1; if (!ok) agent.error = "界面打包失败：场景代码可能有错误，看服务日志"; } });
+      runClaude(root, id, kind, cfg, agent).then(() => { writeRegistry(); if (agent.status === "building") { agent.status = "done"; agent.phase = "完成"; agent.p = 1; } });
       return send(res, 202, publicAgent(agent));
     }
-    if (p === "/api/claude") return send(res, 200, { agent: publicAgent(agent), uiVersion });
+    if (p === "/api/claude") return send(res, 200, { agent: publicAgent(agent) });
     if (p === "/api/claude/cancel" && req.method === "POST") {
       if (agent?.child) { agent.cancelled = true; try { process.platform === "win32" ? execFile("taskkill", ["/pid", String(agent.child.pid), "/T", "/F"]) : agent.child.kill(); } catch {} }
       if (agent && agent.kind === "tasks") { try { const f = readFilm(agent.film); for (const x of f.notes || []) if (x.status === "queued") x.status = "open"; writeFilm(agent.film, f); } catch {} }

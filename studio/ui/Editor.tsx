@@ -4,6 +4,7 @@ import { FilmComp, filmFrames } from "../../src/Film";
 import { api, clone, fmt, FPS, label, MOODS, Note, noteStatus, RATIOS, RESOLUTIONS, SFX_KINDS, uid } from "./api";
 import { Sel, Timeline } from "./Timeline";
 import { SkillPicker, StylePicker } from "./Pickers";
+import { loadLive } from "./live";
 
 /* 编辑器。右侧五个面板：
    · 检查器：选中元素的属性。新加的镜头 / 音效 / BGM 都是空白，先写「描述」，再由 Claude 做出来
@@ -32,11 +33,15 @@ export const Editor: React.FC<{ id: string; home: () => void }> = ({ id, home })
   const [audio, setAudio] = useState(""), [audioDirty, setAudioDirty] = useState(true), [wave, setWave] = useState<any>({});
   const [msg, setMsg] = useState(""), [job, setJob] = useState<any>(null), [saved, setSaved] = useState(true);
   const [agent, setAgent] = useState<any>(null);
+  const [liveV, setLiveV] = useState(0), [liveErr, setLiveErr] = useState<string | null>(null);
   const [noteDraft, setNoteDraft] = useState(""), [noteScope, setNoteScope] = useState("any");
   const player = useRef<PlayerRef>(null);
   const hist = useRef<{ past: any[]; future: any[]; lastKey: string }>({ past: [], future: [], lastKey: "" });
   const saveT = useRef<any>(null), filmRef = useRef<any>(null);
+  const busyRef = useRef(false), savedRef = useRef(true), resumeAt = useRef<number | null>(null), timeRef = useRef(0);
   filmRef.current = film;
+  savedRef.current = saved;
+  timeRef.current = time;
   const say = (s: string) => { setMsg(s); setTimeout(() => setMsg((m) => (m === s ? "" : m)), 5000); };
 
   const refresh = useCallback(async () => {
@@ -44,17 +49,35 @@ export const Editor: React.FC<{ id: string; home: () => void }> = ({ id, home })
     setCached(Object.fromEntries(s.shots.map((x: any) => [x.id, x.cached]))); setScenes(sc.scenes);
   }, [id]);
   useEffect(() => { api(`/api/film/${id}`).then((f) => { setFilm(f); refresh(); }); }, [id]);
-  // Claude 在外面改了 film.json（处理批注 / 做镜头）时，编辑器自动载入（只在没有未保存改动时）
+  // 实时预览：Claude（或你自己）改场景代码 → 服务器只打包这支片的场景 → 这里热替换进播放器；
+  // 改 film.json → 重新载入时间线。做到哪，预览就跟到哪
+  const liveRef = useRef({ v: 0, filmV: 0 });
   useEffect(() => {
-    const iv = setInterval(async () => {
-      if (!filmRef.current || !saved || busyRef.current) return;
-      const f = await api(`/api/film/${id}`).catch(() => null);
-      if (f && f.updatedAt !== filmRef.current.updatedAt) { setFilm(f); refresh(); setAudioDirty(true); say("检测到外部修改，已重新载入"); }
-    }, 2500);
-    return () => clearInterval(iv);
-  }, [id, saved]);
+    let stop = false;
+    const tick = async () => {
+      if (stop) return;
+      const s = await api(`/api/live/${id}`).catch(() => null);
+      if (s && !stop) {
+        setLiveErr(s.error);
+        if (s.url && s.v !== liveRef.current.v) {
+          liveRef.current.v = s.v;
+          try { await loadLive(id, s.url); resumeAt.current = timeRef.current; setLiveV(s.v); refresh(); } catch (e: any) { setLiveErr(e.message); }
+        }
+        if (s.filmV && s.filmV !== liveRef.current.filmV) {
+          const first = !liveRef.current.filmV; liveRef.current.filmV = s.filmV;
+          // 没有未保存改动时才载入（Claude 工作时编辑已锁定，所以一定会载入）
+          if (!first && filmRef.current && (savedRef.current || busyRef.current)) {
+            const f = await api(`/api/film/${id}`).catch(() => null);
+            if (f && f.updatedAt !== filmRef.current.updatedAt) { setFilm(f); setAudioDirty(true); refresh(); if (!busyRef.current) say("检测到外部修改，已重新载入"); }
+          }
+        }
+      }
+      setTimeout(tick, busyRef.current ? 700 : 1500);
+    };
+    tick();
+    return () => { stop = true; };
+  }, [id]);
 
-  const busyRef = useRef(false);
   const change = useCallback((mut: (f: any) => void, merge?: string) => {
     if (busyRef.current) { say("Claude 正在修改这支片，等它改完再编辑"); return; }
     setFilm((prev: any) => {
@@ -89,10 +112,11 @@ export const Editor: React.FC<{ id: string; home: () => void }> = ({ id, home })
 
   useEffect(() => {
     const p = player.current; if (!p || !film) return;
+    if (resumeAt.current != null) { p.seekTo(Math.round(resumeAt.current * film.fps)); resumeAt.current = null; }
     const f = (e: any) => setTime(e.detail.frame / film.fps), on = () => setPlaying(true), off = () => setPlaying(false);
     p.addEventListener("frameupdate", f); p.addEventListener("play", on); p.addEventListener("pause", off);
     return () => { p.removeEventListener("frameupdate", f); p.removeEventListener("play", on); p.removeEventListener("pause", off); };
-  }, [film?.fps, !!film, film?.shots?.length]);
+  }, [film?.fps, !!film, film?.shots?.length, liveV]);
   useEffect(() => {
     if (!job || job.status !== "running") return;
     const iv = setInterval(async () => { const j = (await api("/api/job")).job; setJob(j); if (j.status !== "running") { refresh(); clearInterval(iv); } }, 700);
@@ -101,8 +125,7 @@ export const Editor: React.FC<{ id: string; home: () => void }> = ({ id, home })
 
   // Claude 任务进度（处理批注 / 按制作单做）。打开编辑器时也查一次，接上正在跑的任务
   useEffect(() => {
-    api("/api/claude").then((r) => { (window as any).__uiVersion = r.uiVersion; if (r.agent && r.agent.film === id) setAgent(r.agent); }).catch(() => {});
-    const m = sessionStorage.getItem("vs-agent-msg"); if (m) { sessionStorage.removeItem("vs-agent-msg"); setTimeout(() => say(m), 300); }
+    api("/api/claude").then((r) => { if (r.agent && r.agent.film === id) setAgent(r.agent); }).catch(() => {});
   }, [id]);
   useEffect(() => {
     if (!agent || (agent.status !== "running" && agent.status !== "building")) return;
@@ -111,7 +134,7 @@ export const Editor: React.FC<{ id: string; home: () => void }> = ({ id, home })
       if (a && a.status !== "running" && a.status !== "building") {
         clearInterval(iv);
         // 场景代码变了：重新载入页面，拿到新打包的预览
-        if (a.uiVersion && a.uiVersion !== (window as any).__uiVersion) { sessionStorage.setItem("vs-agent-msg", a.status === "done" ? "Claude 改完了，预览已更新" : ""); location.reload(); return; } const f = await api(`/api/film/${id}`); setFilm(f); setSaved(true); refresh(); setAudioDirty(true);
+        const f = await api(`/api/film/${id}`); setFilm(f); setSaved(true); refresh(); setAudioDirty(true);
         say(a.status === "done" ? "Claude 改完了，预览已更新" : a.status === "cancelled" ? "已取消" : "Claude 没能完成");
       }
     }, 1000);
@@ -312,8 +335,10 @@ export const Editor: React.FC<{ id: string; home: () => void }> = ({ id, home })
       <main>
         <section className="viewer">
           <div className="stage">
+            {liveErr && <div className="live-err"><b>场景代码有错误，预览停在上一个能运行的版本</b><pre>{liveErr}</pre></div>}
+            {busy && <div className="live-badge">● 实时：Claude 改到哪，这里就显示到哪</div>}
             {film.shots.length ? (
-              <Player ref={player} component={FilmComp as any} inputProps={inputProps} durationInFrames={filmFrames(film)} fps={film.fps} compositionWidth={film.width} compositionHeight={film.height}
+              <Player key={liveV} ref={player} component={FilmComp as any} inputProps={inputProps} durationInFrames={filmFrames(film)} fps={film.fps} compositionWidth={film.width} compositionHeight={film.height}
                 style={{ width: "100%", height: "100%" }} acknowledgeRemotionLicense clickToPlay={false} />
             ) : (
               <div className="stage-empty">
