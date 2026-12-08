@@ -1,0 +1,128 @@
+// 制作单 brief.md 与修改单 tasks.md 的生成。两个文件都写在 films/<id>/ 下，给 Claude Code 读。
+//
+// · 制作单（brief.md）：整片需求 —— 主题、时长、比例/分辨率/帧率、受众、平台、节奏、声音、字幕、风格、skill、
+//   以及每个镜头的描述（「＋镜头」时用户写的那段话）。用于「按制作单做 <id>」：第一次制作或大改。
+// · 修改单（tasks.md）：只列待处理的批注，每条锁定到具体元素（某个镜头 / 字幕 / 音效 / BGM）和时间点。
+//   用于「处理批注 <id>」：只改这些元素，别的不动。处理完 Claude 把批注状态改成 done 并写上回复。
+import fs from "node:fs";
+import path from "node:path";
+import { filmDir, filmScenes } from "./films.mjs";
+import { listSkills, listStyles } from "./library.mjs";
+
+const fmt = (t) => `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, "0")}`;
+const LABEL = {
+  narration: { none: "无旁白（画面字讲述）", tts: "TTS 旁白", user: "用户自己录" },
+  subtitles: { none: "无字幕", bottom: "底部说明条", kinetic: "画面内动态文字" },
+  music: { synth: "代码合成", none: "无 BGM", file: "用户提供文件" },
+  sfx: { synth: "代码合成，卡点", none: "无音效", file: "用户提供文件" },
+  pace: { slow: "舒缓", medium: "适中", fast: "快节奏" },
+};
+
+export function shotTimes(film) {
+  let a = 0;
+  return film.shots.map((s) => { const t0 = a; a += Math.round(s.dur * film.fps) / film.fps; return { ...s, t0, t1: a }; });
+}
+
+/** 批注锚定的元素 → 人能读的说明 */
+export function describeTarget(film, note) {
+  const t = note.t ?? 0, tg = note.target || {};
+  const shots = shotTimes(film);
+  if (tg.kind === "caption") { const c = film.captions.find((x) => x.id === tg.id); return c ? `字幕 ${c.id}「${c.text}」（${fmt(c.t)}–${fmt(c.t + c.dur)}）` : `字幕 ${tg.id}（已删除）`; }
+  if (tg.kind === "sfx") { const e = film.sfx.find((x) => x.id === tg.id); return e ? `音效 ${e.id}（${e.kind}，${fmt(e.t)}）${e.desc ? "：" + e.desc : ""}` : `音效 ${tg.id}（已删除）`; }
+  if (tg.kind === "bgm") { const b = film.bgm.find((x) => x.id === tg.id); return b ? `BGM ${b.id}（${b.mood}，${fmt(b.t)}–${fmt(b.t + b.dur)}）${b.desc ? "：" + b.desc : ""}` : `BGM ${tg.id}（已删除）`; }
+  const s = tg.kind === "shot" ? shots.find((x) => x.id === tg.id) : shots.find((x) => t >= x.t0 && t < x.t1) || shots.at(-1);
+  if (!s) return "（片子还没有镜头）";
+  return `镜头 ${s.id}（${fmt(s.t0)}–${fmt(s.t1)}，场景 ${s.scene || "未制作"}）${s.desc ? "：" + s.desc : ""}`;
+}
+
+export function briefMarkdown(id, film, cfg) {
+  const b = film.brief || {};
+  const styles = listStyles(cfg.styleLibrary).styles || [];
+  const skills = listSkills(cfg.skillsDir);
+  const st = (film.styles || []).map((s) => styles.find((x) => x.id === s) || { id: s, name: "（风格库里没找到）", group: "" });
+  const sk = (film.skills || []).map((s) => skills.find((x) => x.id === s) || { id: s, description: "（没安装）" });
+  const shots = shotTimes(film);
+  const total = shots.length ? shots.at(-1).t1 : 0;
+  const scenes = filmScenes(id);
+  const libNote = cfg.styleLibrary ? `风格库：\`${cfg.styleLibrary.split(path.sep).join("/")}\`，每个风格的原文在 \`风格提示词/<分类>/<编号>_<名称>.md\`，开工前读完整原文。` : "（没有配置风格库）";
+  const fy = path.join(cfg.skillsDir || "", "fy-code-animation", "scripts", "style_library.py");
+  const fyNote = cfg.skillsDir && fs.existsSync(fy) ? `\n也可以用检索脚本：\`python ${fy.split(path.sep).join("/")} get --query <编号> --kind prompt\`` : "";
+  const L = (k, v) => LABEL[k]?.[v] || v || "（未填）";
+  return `# 制作单 · ${film.title}
+
+> Video Studio 生成于 ${new Date().toLocaleString("zh-CN")}。在 Claude Code 里说「按制作单做 ${id}」。
+
+## 需求
+
+| 项 | 内容 |
+|---|---|
+| 主题 | ${b.topic || "（未填）"} |
+| 目标时长 | ${b.duration ? b.duration + " 秒" : "（未填）"}（当前镜头合计 ${total.toFixed(1)} 秒） |
+| 画幅 | ${b.ratio || "16:9"} · ${b.resolution || "1080p"} → ${film.width}×${film.height} · ${film.fps} fps |
+| 受众 | ${b.audience || "（未填）"} |
+| 发布平台 | ${b.platform || "（未填）"} |
+| 语言 | ${b.language === "en" ? "英文" : b.language === "bi" ? "中英双语" : "中文"} |
+| 节奏 | ${L("pace", b.pace)} |
+| 旁白 | ${L("narration", b.narration)} |
+| 字幕 | ${L("subtitles", b.subtitles)} |
+| BGM | ${L("music", b.music)} |
+| 音效 | ${L("sfx", b.sfx)} |
+
+${b.extra ? `### 补充要求\n\n${b.extra}\n` : ""}
+## 风格（${st.length} 个，按顺序优先）
+
+${st.map((s) => `- **${s.id} ${s.name}**${s.group ? `（${s.group}）` : ""}${s.look ? ` — ${s.look}` : ""}`).join("\n") || "- （未选，由导演决定）"}
+${st.length > 1 ? "\n选了多个风格时，把它们融成一套统一的视觉语言，不要一章一个风格（除非补充要求里另有说明）。\n" : ""}
+${libNote}${fyNote}
+
+## 使用的 skill
+
+${sk.map((s) => `- **${s.id}** — ${(s.description || "").slice(0, 140)}${(s.description || "").length > 140 ? "…" : ""}`).join("\n") || "- （未选）"}
+
+## 镜头表（${shots.length} 个）
+
+${shots.length ? "| # | id | 时间 | 时长 | 场景 | 描述 |\n|---|---|---|---|---|---|\n" + shots.map((s, i) => `| ${i + 1} | ${s.id} | ${fmt(s.t0)} | ${s.dur.toFixed(1)}s | ${s.scene || "**待制作**"} | ${(s.desc || "").replace(/\|/g, "／").replace(/\n/g, " ") || "（无描述）"} |`).join("\n") : "（还没有镜头。按上面的需求从头设计分镜。）"}
+
+已有场景代码：${scenes.length ? scenes.map((s) => "`" + s + "`").join("、") : "无"}
+
+## 工程约定（Video Studio）
+
+- 数据：\`films/${id}/film.json\`；场景代码：\`films/${id}/scenes/<场景名>.tsx\`（导出同名组件），这支片专用
+- 场景之间共用的代码放 \`films/${id}/scenes/_shared/\`（改它会让本片所有镜头重渲）
+- 新加场景后运行 \`node studio/registry.mjs\`（编辑器启动和导出时也会自动运行）
+- 每个镜头做好后，把它的 \`scene\` 填上场景名，\`status\` 改成 \`"done"\`；\`desc\` 保留
+- 想让用户能在检查器里直接改的文字和数字，放进镜头的 \`props\`
+- 画面只由时间决定：不用 Math.random / Date.now / 定时器 / CSS 动画（用 \`src/lib/anim.ts\` 的 \`hash()\`）
+- 抽帧检查：\`node studio/stills.mjs ${id} <秒> …\`；导出：编辑器「导出」页，或 \`node studio/cli-export.mjs ${id}\`
+`;
+}
+
+export function tasksMarkdown(id, film) {
+  const open = (film.notes || []).filter((n) => (n.status || (n.done ? "done" : "open")) !== "done");
+  return `# 修改单 · ${film.title}
+
+> Video Studio 生成于 ${new Date().toLocaleString("zh-CN")}。在 Claude Code 里说「处理批注 ${id}」。
+> 只改下面列出的元素，其余镜头、字幕、音效保持不变（它们的缓存会被复用）。
+
+${open.length ? open.map((n, i) => `## ${i + 1}. [${n.id}] ${fmt(n.t ?? 0)} · ${describeTarget(film, n)}
+
+${n.text}
+${n.scope ? `\n改动范围：${{ visual: "只改画面", audio: "只改声音", text: "只改文字", any: "不限" }[n.scope] || n.scope}` : ""}
+`).join("\n") : "（没有待处理的批注）"}
+
+## 处理完之后
+
+在 \`films/${id}/film.json\` 的 \`notes\` 里，把每条批注的 \`status\` 改成 \`"done"\`，并在 \`reply\` 里写一句做了什么。编辑器会显示出来，用户可以「重新打开」不满意的批注。
+`;
+}
+
+export function writeBrief(id, film, cfg) {
+  const p = path.join(filmDir(id), "brief.md");
+  fs.writeFileSync(p, briefMarkdown(id, film, cfg));
+  return p;
+}
+export function writeTasks(id, film) {
+  const p = path.join(filmDir(id), "tasks.md");
+  fs.writeFileSync(p, tasksMarkdown(id, film));
+  return p;
+}

@@ -1,0 +1,165 @@
+{
+  "title": "样片 · 三个镜头",
+  "fps": 30,
+  "width": 1920,
+  "height": 1080,
+  "skills": [
+    "aliang-knowledge-video",
+    "fy-code-animation",
+    "motion-stack-director",
+    "dreamina-canvas-cli"
+  ],
+  "palette": {
+    "ink": "#141210",
+    "paper": "#EDE4D0",
+    "red": "#D52B1E",
+    "amber": "#FFB000"
+  },
+  "shots": [
+    {
+      "id": "s1",
+      "scene": "Title",
+      "dur": 4,
+      "props": {
+        "kicker": "VIDEO STUDIO",
+        "title": "改一个镜头",
+        "sub": "只重渲这一段"
+      },
+      "desc": "开场标题：红色斜带砸入，大标题「改一个镜头」",
+      "status": "done"
+    },
+    {
+      "id": "s2",
+      "scene": "Bars",
+      "dur": 5,
+      "props": {
+        "label": "整片重渲 vs 只渲改动的镜头",
+        "a": 400,
+        "b": 40,
+        "unit": "秒"
+      },
+      "desc": "两根对比条：整片重渲 400 秒 vs 只渲改动镜头 40 秒",
+      "status": "done"
+    },
+    {
+      "id": "s3",
+      "scene": "Title",
+      "dur": 3,
+      "props": {
+        "kicker": "RESULT",
+        "title": "快十倍",
+        "sub": "其余镜头直接复用缓存"
+      },
+      "desc": "结尾标题「快十倍」",
+      "status": "done"
+    }
+  ],
+  "captions": [
+    {
+      "id": "c1",
+      "t": 0.4,
+      "dur": 3.2,
+      "text": "片子不满意的地方，只改那一个镜头"
+    },
+    {
+      "id": "c2",
+      "t": 4.3,
+      "dur": 4.4,
+      "text": "整片重渲要 400 秒，只渲一个镜头约 40 秒"
+    },
+    {
+      "id": "c3",
+      "t": 9.2,
+      "dur": 2.6,
+      "text": "没改的镜头，直接从缓存里拿"
+    }
+  ],
+  "sfx": [
+    {
+      "id": "e1",
+      "t": 0,
+      "kind": "boom",
+      "gain": 1
+    },
+    {
+      "id": "e2",
+      "t": 0.5,
+      "kind": "slam",
+      "gain": 0.8
+    },
+    {
+      "id": "e3",
+      "t": 4,
+      "kind": "whoosh",
+      "gain": 0.7
+    },
+    {
+      "id": "e4",
+      "t": 5,
+      "kind": "tick",
+      "gain": 0.6
+    },
+    {
+      "id": "e5",
+      "t": 6.5,
+      "kind": "slam",
+      "gain": 0.8
+    },
+    {
+      "id": "e6",
+      "t": 9,
+      "kind": "boom",
+      "gain": 1
+    },
+    {
+      "id": "e7",
+      "t": 9.5,
+      "kind": "glass",
+      "gain": 0.7
+    }
+  ],
+  "bgm": [
+    {
+      "id": "b1",
+      "t": 0,
+      "dur": 9,
+      "mood": "pulse",
+      "gain": 0.5
+    },
+    {
+      "id": "b2",
+      "t": 9,
+      "dur": 3,
+      "mood": "resolve",
+      "gain": 0.5
+    }
+  ],
+  "mix": {
+    "bgm": 1,
+    "sfx": 1,
+    "muteBgm": false,
+    "muteSfx": false
+  },
+  "notes": [],
+  "styles": [
+    "L60",
+    "A1"
+  ],
+  "version": 2,
+  "brief": {
+    "topic": "演示：只改一个镜头、只重渲这一段",
+    "duration": 12,
+    "ratio": "16:9",
+    "resolution": "1080p",
+    "fps": 30,
+    "audience": "",
+    "platform": "",
+    "narration": "none",
+    "subtitles": "bottom",
+    "music": "synth",
+    "sfx": "synth",
+    "pace": "medium",
+    "language": "zh",
+    "extra": ""
+  }
+}

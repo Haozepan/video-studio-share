@@ -1,0 +1,10 @@
+node_modules/
+.cache/
+out/
+studio/ui/dist/
+studio/config.local.json
+.claude/
+films/*/brief.md
+studio/prefs.json
+.trash/
+films/*/tasks.md

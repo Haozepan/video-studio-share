@@ -1,0 +1,375 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Player, PlayerRef } from "@remotion/player";
+import { FilmComp, filmFrames } from "../../src/Film";
+import { api, clone, fmt, FPS, label, MOODS, Note, noteStatus, RATIOS, RESOLUTIONS, SFX_KINDS, uid } from "./api";
+import { Sel, Timeline } from "./Timeline";
+import { SkillPicker, StylePicker } from "./Pickers";
+
+/* 编辑器。右侧五个面板：
+   · 检查器：选中元素的属性。新加的镜头 / 音效 / BGM 都是空白，先写「描述」，再由 Claude 做出来
+   · 批注：锚定到某个元素的修改意见，可一键「交给 Claude」（写修改单 tasks.md），Claude 改完会回写状态和回复
+   · 制作单：整片需求（时长、比例、分辨率、帧率、受众、平台、节奏、声音…），生成 brief.md
+   · 风格 / Skill：这支片用的风格与 skill
+   · 导出：分段缓存导出，和制作完全分开 */
+
+type Tab = "inspect" | "notes" | "brief" | "style" | "export";
+const listOf = (f: any, k: string) => (k === "shot" ? f.shots : k === "caption" ? f.captions : k === "sfx" ? f.sfx : k === "bgm" ? f.bgm : (f.notes ||= []));
+
+async function peaks(url: string, n = 1200): Promise<number[]> {
+  const buf = await (await fetch(url)).arrayBuffer();
+  const a = await new OfflineAudioContext(1, 1, 48000).decodeAudioData(buf), d = a.getChannelData(0), step = Math.max(1, Math.floor(d.length / n)), out: number[] = [];
+  let mx = 1e-9; for (let i = 0; i < d.length; i++) mx = Math.max(mx, Math.abs(d[i]));
+  for (let i = 0; i < n; i++) { let m = 0; for (let j = i * step; j < Math.min(d.length, (i + 1) * step); j++) m = Math.max(m, Math.abs(d[j])); out.push(m / mx); }
+  return out;
+}
+const copy = async (s: string) => { try { await navigator.clipboard.writeText(s); return true; } catch { return false; } };
+
+export const Editor: React.FC<{ id: string; home: () => void }> = ({ id, home }) => {
+  const [film, setFilm] = useState<any>(null);
+  const [sel, setSel] = useState<Sel>(null);
+  const [time, setTime] = useState(0), [playing, setPlaying] = useState(false), [pps, setPps] = useState(80);
+  const [tab, setTab] = useState<Tab>("inspect");
+  const [cached, setCached] = useState<Record<string, boolean>>({}), [scenes, setScenes] = useState<string[]>([]);
+  const [audio, setAudio] = useState(""), [audioDirty, setAudioDirty] = useState(true), [wave, setWave] = useState<any>({});
+  const [msg, setMsg] = useState(""), [job, setJob] = useState<any>(null), [saved, setSaved] = useState(true);
+  const [mdOut, setMdOut] = useState<{ kind: string; file: string; md: string } | null>(null);
+  const [noteDraft, setNoteDraft] = useState(""), [noteScope, setNoteScope] = useState("any");
+  const player = useRef<PlayerRef>(null);
+  const hist = useRef<{ past: any[]; future: any[]; lastKey: string }>({ past: [], future: [], lastKey: "" });
+  const saveT = useRef<any>(null), filmRef = useRef<any>(null);
+  filmRef.current = film;
+  const say = (s: string) => { setMsg(s); setTimeout(() => setMsg((m) => (m === s ? "" : m)), 5000); };
+
+  const refresh = useCallback(async () => {
+    const [s, sc] = await Promise.all([api(`/api/status/${id}`), api(`/api/scenes/${id}`)]);
+    setCached(Object.fromEntries(s.shots.map((x: any) => [x.id, x.cached]))); setScenes(sc.scenes);
+  }, [id]);
+  useEffect(() => { api(`/api/film/${id}`).then((f) => { setFilm(f); refresh(); }); }, [id]);
+  // Claude 在外面改了 film.json（处理批注 / 做镜头）时，编辑器自动载入（只在没有未保存改动时）
+  useEffect(() => {
+    const iv = setInterval(async () => {
+      if (!filmRef.current || !saved) return;
+      const f = await api(`/api/film/${id}`).catch(() => null);
+      if (f && f.updatedAt !== filmRef.current.updatedAt) { setFilm(f); refresh(); setAudioDirty(true); say("检测到外部修改，已重新载入"); }
+    }, 2500);
+    return () => clearInterval(iv);
+  }, [id, saved]);
+
+  const change = useCallback((mut: (f: any) => void, merge?: string) => {
+    setFilm((prev: any) => {
+      const next = clone(prev); mut(next);
+      const H = hist.current;
+      if (!merge || merge !== H.lastKey) { H.past.push(prev); if (H.past.length > 100) H.past.shift(); H.future = []; }
+      H.lastKey = merge || "";
+      return next;
+    });
+    setSaved(false); setAudioDirty(true);
+  }, []);
+  const undo = () => { const H = hist.current; if (!H.past.length) return; H.future.push(film); setFilm(H.past.pop()); H.lastKey = ""; setSaved(false); setAudioDirty(true); };
+  const redo = () => { const H = hist.current; if (!H.future.length) return; H.past.push(film); setFilm(H.future.pop()); H.lastKey = ""; setSaved(false); setAudioDirty(true); };
+  const saveNow = async (f = filmRef.current) => { clearTimeout(saveT.current); const r = await api(`/api/film/${id}`, f); setFilm((x: any) => ({ ...x, width: r.width, height: r.height, fps: r.fps, updatedAt: undefined })); setSaved(true); refresh(); };
+  useEffect(() => {
+    if (!film || saved) return;
+    clearTimeout(saveT.current);
+    saveT.current = setTimeout(async () => {
+      try { const r = await api(`/api/film/${id}`, filmRef.current); setFilm((x: any) => ({ ...x, width: r.width, height: r.height, fps: r.fps })); setSaved(true); refresh(); const f = await api(`/api/film/${id}`); setFilm((x: any) => ({ ...x, updatedAt: f.updatedAt })); }
+      catch (e: any) { say("⚠ " + e.message); }
+    }, 500);
+  }, [film, saved]);
+
+  const updateAudio = async () => {
+    if (!saved) await saveNow();
+    say("合成声音中…");
+    const a = await api(`/api/audio/${id}`, {});
+    setAudio(a.mix); setAudioDirty(false); say("声音已更新");
+    Promise.all([peaks(a.bgm), peaks(a.sfx)]).then(([b, s]) => setWave({ bgm: b, sfx: s })).catch(() => {});
+  };
+  const play = async () => { const p = player.current; if (!p) return; if (p.isPlaying()) return p.pause(); if (audioDirty && (film.sfx.length || film.bgm.length)) await updateAudio(); p.play(); };
+
+  useEffect(() => {
+    const p = player.current; if (!p || !film) return;
+    const f = (e: any) => setTime(e.detail.frame / film.fps), on = () => setPlaying(true), off = () => setPlaying(false);
+    p.addEventListener("frameupdate", f); p.addEventListener("play", on); p.addEventListener("pause", off);
+    return () => { p.removeEventListener("frameupdate", f); p.removeEventListener("play", on); p.removeEventListener("pause", off); };
+  }, [film?.fps, !!film, film?.shots?.length]);
+  useEffect(() => {
+    if (!job || job.status !== "running") return;
+    const iv = setInterval(async () => { const j = (await api("/api/job")).job; setJob(j); if (j.status !== "running") { refresh(); clearInterval(iv); } }, 700);
+    return () => clearInterval(iv);
+  }, [job?.status]);
+
+  const inputProps = useMemo(() => ({ film, filmId: id, audio: audioDirty ? "" : audio }), [film, audio, audioDirty]);
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => {
+      if ((e.target as HTMLElement).closest("input,textarea,select")) return;
+      if (e.code === "Space") { e.preventDefault(); play(); }
+      else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") { e.preventDefault(); e.shiftKey ? redo() : undo(); }
+      else if (e.key === "ArrowRight") player.current?.seekTo(Math.round((time + 1 / film.fps) * film.fps));
+      else if (e.key === "ArrowLeft") player.current?.seekTo(Math.max(0, Math.round((time - 1 / film.fps) * film.fps)));
+      else if (e.key === "Delete" && sel) remove();
+    };
+    addEventListener("keydown", k); return () => removeEventListener("keydown", k);
+  });
+  if (!film) return <div className="boot">加载中…</div>;
+
+  const duration = filmFrames(film) / film.fps;
+  const seek = (t: number) => player.current?.seekTo(Math.round(t * film.fps));
+  const selected = sel ? listOf(film, sel.kind).find((x: any) => x.id === sel.id) : null;
+  const shotStart = (sid: string) => { let a = 0; for (const s of film.shots) { if (s.id === sid) return a; a += Math.round(s.dur * film.fps) / film.fps; } return 0; };
+  const shotAt = (t: number) => { let a = 0; for (const s of film.shots) { const b = a + Math.round(s.dur * film.fps) / film.fps; if (t >= a && t < b) return s; a = b; } return film.shots.at(-1); };
+
+  // 新元素一律空白：只有描述，等 Claude 去做
+  const add = (kind: string) => {
+    change((f) => {
+      if (kind === "shot") { const sid = uid("s", f.shots); const after = sel?.kind === "shot" ? f.shots.findIndex((x: any) => x.id === sel.id) + 1 : f.shots.length; f.shots.splice(after, 0, { id: sid, scene: "", dur: 3, desc: "", props: {}, status: "todo" }); setSel({ kind: "shot", id: sid }); }
+      if (kind === "caption") { const cid = uid("c", f.captions); f.captions.push({ id: cid, t: +time.toFixed(2), dur: 2.5, text: "" }); setSel({ kind: "caption", id: cid }); }
+      if (kind === "sfx") { const eid = uid("e", f.sfx); f.sfx.push({ id: eid, t: +time.toFixed(2), kind: "", gain: 0.7, desc: "" }); setSel({ kind: "sfx", id: eid }); }
+      if (kind === "bgm") { const bid = uid("b", f.bgm); f.bgm.push({ id: bid, t: +time.toFixed(2), dur: 6, mood: "", gain: 0.5, desc: "" }); setSel({ kind: "bgm", id: bid }); }
+    });
+    setTab("inspect");
+  };
+  const remove = () => {
+    if (!sel) return;
+    change((f) => { const L = listOf(f, sel.kind); const i = L.findIndex((x: any) => x.id === sel.id); if (i >= 0) L.splice(i, 1); });
+    setSel(null);
+  };
+  const set = (k: string, v: any, merge = true) => change((f) => { listOf(f, sel!.kind).find((x: any) => x.id === sel!.id)[k] = v; }, merge ? `${sel!.kind}:${sel!.id}:${k}` : undefined);
+  const setProp = (k: string, v: any) => change((f) => { f.shots.find((x: any) => x.id === sel!.id).props[k] = v; }, `prop:${sel!.id}:${k}`);
+  const moveShot = (d: number) => change((f) => { const i = f.shots.findIndex((x: any) => x.id === sel!.id), j = i + d; if (j < 0 || j >= f.shots.length) return; [f.shots[i], f.shots[j]] = [f.shots[j], f.shots[i]]; });
+  const setBrief = (k: string, v: any) => change((f) => { f.brief ||= {}; f.brief[k] = v; }, `brief:${k}`);
+
+  // 批注：默认锚到当前选中的元素；没选中就锚到播放头所在的镜头
+  const addNote = (text: string) => {
+    if (!text.trim()) return;
+    const target = sel && sel.kind !== "note" ? { kind: sel.kind, id: sel.id } : film.shots.length ? { kind: "shot", id: shotAt(time).id } : undefined;
+    const t = sel && selected && sel.kind !== "note" ? (sel.kind === "shot" ? shotStart(sel.id) : selected.t) : time;
+    change((f) => { f.notes ||= []; f.notes.push({ id: uid("n", f.notes), t: +(+t).toFixed(2), text: text.trim(), target, scope: noteScope, status: "open", createdAt: new Date().toISOString() }); });
+    setNoteDraft(""); say("已加批注");
+  };
+  const writeMd = async (kind: "brief" | "tasks") => {
+    if (kind === "tasks") change((f) => { for (const n of f.notes || []) if (noteStatus(n) === "open") n.status = "queued"; });
+    await new Promise((r) => setTimeout(r, 50));
+    const r = await api(`/api/${kind}/${id}`, { film: filmRef.current }); setSaved(true);
+    const cmd = kind === "brief" ? `按制作单做 ${id}` : `处理批注 ${id}`;
+    const ok = await copy(cmd);
+    setMdOut({ kind, file: r.file, md: r.markdown });
+    say(`已写入 ${r.file}${ok ? `，并复制了「${cmd}」，粘贴给 Claude 即可` : ""}`);
+  };
+  const startExport = async () => { try { if (!saved) await saveNow(); setJob(await api(`/api/export/${id}`, {})); } catch (e: any) { say("⚠ " + e.message); } };
+
+  const num = (lbl: string, v: number, on: (n: number) => void, step = 0.05, min = 0) => <label className="f"><span>{lbl}</span><input type="number" step={step} min={min} value={+(+v || 0).toFixed(3)} onChange={(e) => on(+e.target.value)} /></label>;
+  const txt = (lbl: string, v: string, on: (s: string) => void, area = false, ph = "") => <label className="f"><span>{lbl}</span>{area ? <textarea value={v ?? ""} placeholder={ph} onChange={(e) => on(e.target.value)} /> : <input value={v ?? ""} placeholder={ph} onChange={(e) => on(e.target.value)} />}</label>;
+  const notesFor = (k: string, eid: string) => (film.notes || []).filter((n: Note) => n.target?.kind === k && n.target?.id === eid);
+  const NoteBox = () => (
+    <div className="notebox">
+      <div className="muted small">给 {sel && sel.kind !== "note" ? "这个元素" : "播放头所在镜头"} 加批注</div>
+      <textarea value={noteDraft} placeholder="比如：标题再大一点 / 这个音效晚了半拍 / 换成更安静的 BGM" onChange={(e) => setNoteDraft(e.target.value)} />
+      <div className="row"><select value={noteScope} onChange={(e) => setNoteScope(e.target.value)}><option value="any">不限</option><option value="visual">只改画面</option><option value="audio">只改声音</option><option value="text">只改文字</option></select><button className="primary" onClick={() => addNote(noteDraft)}>加批注</button></div>
+    </div>
+  );
+
+  const Inspector = () => {
+    if (!sel || !selected) return (
+      <div className="hint">
+        <h3>{film.title}</h3>
+        <p className="muted">{film.width}×{film.height} · {film.fps} fps · {film.shots.length} 个镜头 · {fmt(duration)}</p>
+        <p>点时间线上的块来编辑，或用上方的「＋」添加。</p>
+        <p className="muted small">新加的镜头、音效、BGM 都是空白的：写下描述，再到「批注」或「制作单」交给 Claude 做。<br />空格播放，← → 逐帧，Ctrl+Z 撤销，Delete 删除。</p>
+        {film.shots.length ? NoteBox() : null}
+      </div>
+    );
+    const related = sel.kind !== "note" ? notesFor(sel.kind, sel.id) : [];
+    const relatedList = related.length ? <div className="related"><h4>这个元素的批注</h4>{related.map((n: Note) => <div key={n.id} className={"note-mini " + noteStatus(n)} onClick={() => { setSel({ kind: "note", id: n.id }); }}>{noteStatus(n) === "done" ? "✓" : noteStatus(n) === "queued" ? "⧗" : "✎"} {n.text}{n.reply ? <div className="muted small">↳ {n.reply}</div> : null}</div>)}</div> : null;
+
+    if (sel.kind === "shot") {
+      const todo = !selected.scene;
+      return (<>
+        <h3>镜头 {selected.id} <span className="muted">{fmt(shotStart(selected.id))}</span> <span className={"pill " + (todo ? "todo" : "done")}>{todo ? "待制作" : "已制作"}</span></h3>
+        {txt("描述这个镜头", selected.desc, (s) => set("desc", s), true, "画面里有什么、怎么动、要表达什么。比如：一条红色斜带从左下砸入，上面写着问题；背景是纸色。")}
+        {num("时长（秒）", selected.dur, (n) => set("dur", Math.max(1 / film.fps, n)), 0.1, 0.1)}
+        <div className="row"><button onClick={() => moveShot(-1)}>← 前移</button><button onClick={() => moveShot(1)}>后移 →</button></div>
+        {!todo && (<>
+          <label className="f"><span>场景代码</span><select value={selected.scene} onChange={(e) => set("scene", e.target.value, false)}>{[selected.scene, ...scenes.filter((s) => s !== selected.scene)].map((s) => <option key={s}>{s}</option>)}</select></label>
+          {Object.keys(selected.props || {}).length ? <h4>可直接改的文字 / 参数</h4> : null}
+          {Object.entries(selected.props || {}).map(([k, v]) => typeof v === "number" ? <React.Fragment key={k}>{num(k, v as number, (n) => setProp(k, n), 1)}</React.Fragment> : typeof v === "string" ? <React.Fragment key={k}>{txt(k, v, (s) => setProp(k, s))}</React.Fragment> : null)}
+          <p className="muted small">{cached[selected.id] ? "✓ 已缓存：导出时直接复用" : "● 改过：导出时会重渲这个镜头"}</p>
+        </>)}
+        {todo && <p className="muted small">写好描述后，到「批注」页点「交给 Claude」，或在「制作单」里整体生成。做好后这里会出现场景和可直接改的参数。{scenes.length ? "" : ""}</p>}
+        {todo && scenes.length > 0 && <label className="f"><span>或者套用这支片已有的场景</span><select value="" onChange={(e) => e.target.value && change((f) => { const s = f.shots.find((x: any) => x.id === sel!.id); s.scene = e.target.value; s.status = "done"; })}><option value="">选择…</option>{scenes.map((s) => <option key={s}>{s}</option>)}</select></label>}
+        {relatedList}{NoteBox()}
+      </>);
+    }
+    if (sel.kind === "caption") return (<>
+      <h3>字幕 {selected.id}</h3>
+      {txt("文字", selected.text, (s) => set("text", s), true, "这一条要显示的话")}
+      <div className="row">{num("开始", selected.t, (n) => set("t", Math.max(0, n)))}{num("时长", selected.dur, (n) => set("dur", Math.max(0.2, n)))}</div>
+      {relatedList}{NoteBox()}
+    </>);
+    if (sel.kind === "sfx") return (<>
+      <h3>音效 {selected.id}</h3>
+      {txt("描述想要的声音", selected.desc, (s) => set("desc", s), true, "比如：红带砸下来的那一下，要有重量感")}
+      <label className="f"><span>音色</span><select value={selected.kind} onChange={(e) => set("kind", e.target.value, false)}><option value="">（待定：交给 Claude 选）</option>{SFX_KINDS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></label>
+      <div className="row">{num("时间", selected.t, (n) => set("t", Math.max(0, n)), 1 / 30)}{num("音量", selected.gain, (n) => set("gain", Math.max(0, n)))}</div>
+      {relatedList}{NoteBox()}
+    </>);
+    if (sel.kind === "bgm") return (<>
+      <h3>BGM {selected.id}</h3>
+      {txt("描述想要的音乐", selected.desc, (s) => set("desc", s), true, "比如：开场安静、慢慢起来，到第 40 秒最满")}
+      <label className="f"><span>情绪</span><select value={selected.mood} onChange={(e) => set("mood", e.target.value, false)}><option value="">（待定：交给 Claude 选）</option>{MOODS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></label>
+      <div className="row">{num("开始", selected.t, (n) => set("t", Math.max(0, n)))}{num("时长", selected.dur, (n) => set("dur", Math.max(0.5, n)))}</div>
+      {num("音量", selected.gain, (n) => set("gain", Math.max(0, n)))}
+      {relatedList}{NoteBox()}
+    </>);
+    // 批注
+    const tg = selected.target;
+    const tgItem = tg ? listOf(film, tg.kind).find((x: any) => x.id === tg.id) : null;
+    return (<>
+      <h3>批注 {selected.id} <span className={"pill " + noteStatus(selected)}>{({ open: "待处理", queued: "已交给 Claude", done: "已处理" } as any)[noteStatus(selected)]}</span></h3>
+      <div className="muted small">锚定：{tg ? <a onClick={() => setSel({ kind: tg.kind, id: tg.id })}>{({ shot: "镜头", caption: "字幕", sfx: "音效", bgm: "BGM" } as any)[tg.kind]} {tg.id}{tgItem ? "" : "（已删除）"}</a> : "无"} · {fmt(selected.t)}</div>
+      {txt("想怎么改", selected.text, (s) => set("text", s), true)}
+      <label className="f"><span>改动范围</span><select value={selected.scope || "any"} onChange={(e) => set("scope", e.target.value, false)}><option value="any">不限</option><option value="visual">只改画面</option><option value="audio">只改声音</option><option value="text">只改文字</option></select></label>
+      {selected.reply && <div className="reply">Claude：{selected.reply}</div>}
+      <div className="row">
+        {noteStatus(selected) === "done" ? <button onClick={() => change((f) => { const n = f.notes.find((x: any) => x.id === sel!.id); n.status = "open"; n.done = false; })}>不满意，重新打开</button>
+          : <button onClick={() => change((f) => { const n = f.notes.find((x: any) => x.id === sel!.id); n.status = "done"; })}>标为已处理</button>}
+        <button className="primary" onClick={() => writeMd("tasks")}>交给 Claude</button>
+      </div>
+    </>);
+  };
+
+  const notes: Note[] = film.notes || [];
+  const openN = notes.filter((n) => noteStatus(n) === "open").length, queuedN = notes.filter((n) => noteStatus(n) === "queued").length;
+  const todoShots = film.shots.filter((s: any) => !s.scene).length;
+  const b = film.brief || {};
+  const cachedCount = film.shots.filter((s: any) => cached[s.id]).length;
+  const TABS: [Tab, string][] = [["inspect", "检查器"], ["notes", `批注${openN + queuedN ? ` ${openN + queuedN}` : ""}`], ["brief", "制作单"], ["style", "风格 / Skill"], ["export", "导出"]];
+
+  return (
+    <div className="app">
+      <header>
+        <button className="ghost" onClick={async () => { if (!saved) await saveNow(); home(); }} title="回主页">‹ 主页</button>
+        <img className="logo-i" src="/assets/icon.png" />
+        <input className="title-in" value={film.title} onChange={(e) => change((f) => { f.title = e.target.value; }, "title")} />
+        <span className="muted small">{film.width}×{film.height} · {film.fps}fps</span>
+        <span className="sep" />
+        <button onClick={undo} disabled={!hist.current.past.length}>↶</button>
+        <button onClick={redo} disabled={!hist.current.future.length}>↷</button>
+        <span className="muted small">{saved ? "已保存" : "保存中…"}</span>
+        <span className="msg">{msg}</span>
+        <span className="grow" />
+        {todoShots > 0 && <span className="pill todo">{todoShots} 个镜头待制作</span>}
+        <button onClick={() => setTab("brief")}>制作单</button>
+        <button className="primary" onClick={() => setTab("export")}>导出</button>
+      </header>
+      <main>
+        <section className="viewer">
+          <div className="stage">
+            {film.shots.length ? (
+              <Player ref={player} component={FilmComp as any} inputProps={inputProps} durationInFrames={filmFrames(film)} fps={film.fps} compositionWidth={film.width} compositionHeight={film.height}
+                style={{ width: "100%", height: "100%" }} acknowledgeRemotionLicense clickToPlay={false} />
+            ) : (
+              <div className="stage-empty">
+                <h2>空白草稿</h2>
+                <p>从这里开始：</p>
+                <div className="row"><button className="primary" onClick={() => add("shot")}>＋ 描述第一个镜头</button><button onClick={() => setTab("brief")}>填写制作单，整片交给 Claude</button></div>
+              </div>
+            )}
+          </div>
+          <div className="transport">
+            <button onClick={() => seek(0)} disabled={!film.shots.length}>⏮</button>
+            <button onClick={() => player.current?.seekTo(Math.max(0, Math.round((time - 1 / film.fps) * film.fps)))} disabled={!film.shots.length}>◀</button>
+            <button className="play" onClick={play} disabled={!film.shots.length}>{playing ? "⏸" : "▶"}</button>
+            <button onClick={() => player.current?.seekTo(Math.round((time + 1 / film.fps) * film.fps))} disabled={!film.shots.length}>▶|</button>
+            <span className="tc">{fmt(time)} / {fmt(film.shots.length ? duration : 0)}</span>
+            <span className="muted small">{film.sfx.length || film.bgm.length ? (audioDirty ? "声音有改动 · 播放时更新" : "声音已同步") : ""}</span>
+            <span className="grow" />
+            <div className="adders"><button onClick={() => add("shot")}>＋镜头</button><button onClick={() => add("caption")}>＋字幕</button><button onClick={() => add("sfx")}>＋音效</button><button onClick={() => add("bgm")}>＋BGM</button></div>
+            <button onClick={remove} disabled={!sel}>删除</button>
+            <span className="sep" />
+            <button onClick={() => setPps(Math.max(12, pps / 1.4))}>－</button><button onClick={() => setPps(Math.min(400, pps * 1.4))}>＋</button>
+          </div>
+        </section>
+        <aside>
+          <nav>{TABS.map(([k, n]) => <button key={k} className={tab === k ? "on" : ""} onClick={() => setTab(k)}>{n}</button>)}</nav>
+          <div className="panel">
+            {tab === "inspect" && Inspector()}
+
+            {tab === "notes" && (<>
+              <h3>批注</h3>
+              <p className="muted small">批注锚定到具体的镜头、字幕或音效。点「交给 Claude」会把待处理的批注写进 <code>films/{id}/tasks.md</code>，Claude 只改这些元素，其他镜头不会动；改完会在这里标记已处理并写回复。</p>
+              {NoteBox()}
+              <div className="note-list">
+                {!notes.length && <div className="muted">还没有批注。</div>}
+                {[...notes].sort((a, b) => a.t - b.t).map((n) => {
+                  const st = noteStatus(n);
+                  return (
+                    <div key={n.id} className={"note-row " + st + (sel?.kind === "note" && sel.id === n.id ? " sel" : "")} onClick={() => { setSel({ kind: "note", id: n.id }); seek(n.t); }}>
+                      <div className="note-h"><b>{st === "done" ? "✓" : st === "queued" ? "⧗" : "✎"}</b> <span className="tcs">{fmt(n.t)}</span> <span className="muted small">{n.target ? `${({ shot: "镜头", caption: "字幕", sfx: "音效", bgm: "BGM" } as any)[n.target.kind]} ${n.target.id}` : ""}</span></div>
+                      <div>{n.text}</div>
+                      {n.reply && <div className="muted small">↳ {n.reply}</div>}
+                    </div>
+                  );
+                })}
+              </div>
+              <button className="primary wide" disabled={!openN} onClick={() => writeMd("tasks")}>交给 Claude（{openN} 条待处理）</button>
+              {queuedN > 0 && <p className="muted small">⧗ {queuedN} 条已交给 Claude，正在等它处理。处理完编辑器会自动刷新。</p>}
+              {mdOut?.kind === "tasks" && <pre className="brief">{mdOut.md}</pre>}
+            </>)}
+
+            {tab === "brief" && (<>
+              <h3>制作单</h3>
+              <p className="muted small">整片需求。第一次制作或大改时用：点「生成制作单」写进 <code>films/{id}/brief.md</code>，在 Claude Code 里说「按制作单做 {id}」。只改局部时用「批注」。</p>
+              {txt("主题 / 讲什么", b.topic, (s) => setBrief("topic", s), true, "这支片要讲清楚什么？观众看完记住哪一句？")}
+              <div className="row">{num("目标时长（秒）", b.duration, (n) => setBrief("duration", n), 1, 1)}<label className="f"><span>节奏</span><select value={b.pace || "medium"} onChange={(e) => setBrief("pace", e.target.value)}><option value="slow">舒缓</option><option value="medium">适中</option><option value="fast">快节奏</option></select></label></div>
+              <div className="row">
+                <label className="f"><span>比例</span><select value={b.ratio || "16:9"} onChange={(e) => setBrief("ratio", e.target.value)}>{RATIOS.map((r) => <option key={r}>{r}</option>)}</select></label>
+                <label className="f"><span>分辨率</span><select value={b.resolution || "1080p"} onChange={(e) => setBrief("resolution", e.target.value)}>{RESOLUTIONS.map((r) => <option key={r}>{r}</option>)}</select></label>
+                <label className="f"><span>帧率</span><select value={b.fps || film.fps} onChange={(e) => setBrief("fps", +e.target.value)}>{FPS.map((r) => <option key={r} value={r}>{r}</option>)}</select></label>
+              </div>
+              <p className="muted small">改比例、分辨率或帧率会改变画布，所有镜头都要重渲。</p>
+              <div className="row">{txt("受众", b.audience, (s) => setBrief("audience", s), false, "比如：没有数学背景的普通人")}{txt("发布平台", b.platform, (s) => setBrief("platform", s), false, "B站 / 抖音 / YouTube…")}</div>
+              <div className="row">
+                <label className="f"><span>语言</span><select value={b.language || "zh"} onChange={(e) => setBrief("language", e.target.value)}><option value="zh">中文</option><option value="en">英文</option><option value="bi">中英双语</option></select></label>
+                <label className="f"><span>旁白</span><select value={b.narration || "none"} onChange={(e) => setBrief("narration", e.target.value)}><option value="none">无旁白</option><option value="tts">TTS</option><option value="user">我自己录</option></select></label>
+                <label className="f"><span>字幕</span><select value={b.subtitles || "bottom"} onChange={(e) => setBrief("subtitles", e.target.value)}><option value="bottom">底部说明条</option><option value="kinetic">画面内动态字</option><option value="none">无</option></select></label>
+              </div>
+              <div className="row">
+                <label className="f"><span>BGM</span><select value={b.music || "synth"} onChange={(e) => setBrief("music", e.target.value)}><option value="synth">代码合成</option><option value="file">我提供文件</option><option value="none">无</option></select></label>
+                <label className="f"><span>音效</span><select value={b.sfx || "synth"} onChange={(e) => setBrief("sfx", e.target.value)}><option value="synth">代码合成，卡点</option><option value="file">我提供文件</option><option value="none">无</option></select></label>
+              </div>
+              {txt("补充要求", b.extra, (s) => setBrief("extra", s), true, "参考片、一定要有的镜头、不要出现的东西…")}
+              <div className="muted small">风格：{(film.styles || []).join("、") || "未选"} · Skill：{(film.skills || []).join("、") || "未选"}（在「风格 / Skill」页改）· 镜头：{film.shots.length} 个，{todoShots} 个待制作</div>
+              <button className="primary wide" onClick={() => writeMd("brief")}>生成制作单</button>
+              {mdOut?.kind === "brief" && <pre className="brief">{mdOut.md}</pre>}
+            </>)}
+
+            {tab === "style" && (<>
+              <h3>风格</h3>
+              <StylePicker value={film.styles || []} onChange={(v) => change((f) => { f.styles = v; })} />
+              <h3 style={{ marginTop: 20 }}>Skill</h3>
+              <SkillPicker value={film.skills || []} onChange={(v) => change((f) => { f.skills = v; })} />
+            </>)}
+
+            {tab === "export" && (<>
+              <h3>导出</h3>
+              <p className="muted small">只重渲改过的镜头（带 ● 的），其余从缓存拼接。待制作的镜头（✎）会导出成描述卡片。</p>
+              <div className="shotlist">{film.shots.map((s: any) => <div key={s.id} className={!s.scene ? "todo" : cached[s.id] ? "ok" : "dirty"}>{!s.scene ? "✎" : cached[s.id] ? "✓" : "●"} {s.id} · {s.scene || "待制作"} · {s.dur}s</div>)}</div>
+              <div className="muted small">缓存 {cachedCount}/{film.shots.length} · {film.width}×{film.height} · {film.fps} fps</div>
+              <button className="primary wide" onClick={startExport} disabled={job?.status === "running" || !film.shots.length}>{job?.status === "running" ? "导出中…" : "导出视频"}</button>
+              {job && job.film === id && (<div className="job">
+                <div className="bar"><i style={{ width: `${Math.round((job.progress || 0) * 100)}%` }} /></div>
+                <div>{job.phase} · {Math.round((job.progress || 0) * 100)}%</div>
+                {job.status === "running" && <button onClick={() => api("/api/job/cancel", {})}>取消</button>}
+                {job.error && <div className="error">{job.error}</div>}
+                {job.result && <div>✓ 用时 {job.result.seconds.toFixed(1)} 秒 · 重渲 {job.result.rendered.length} 个 · 复用 {job.result.reused.length} 个<br /><a href={job.result.url} target="_blank">打开成片</a> <span className="muted small">{job.result.file}</span></div>}
+                <pre>{(job.log || []).join("\n")}</pre>
+              </div>)}
+            </>)}
+          </div>
+        </aside>
+      </main>
+      <Timeline film={film} duration={duration} time={time} pps={pps} sel={sel} cached={cached} wave={wave}
+        onSeek={seek} onSelect={(s) => { setSel(s); if (s && tab !== "notes") setTab("inspect"); }} onChange={change} />
+    </div>
+  );
+};

@@ -1,0 +1,95 @@
+---
+name: video-studio
+description: 在本机的 Video Studio 编辑器里制作和返修 Remotion 代码视频（无旁白的知识短片、动态排版、片头等）。编辑器提供实时预览、画面/字幕/音效/BGM/批注分轨时间线，导出时只重渲改动过的镜头。用户说「按制作单做 <片子>」「打开编辑器」「改一下某个镜头」「看我的批注」，或要求用 Video Studio 做片时使用。
+---
+
+# Video Studio
+
+一个本机运行的 Remotion 编辑器。下文的「工程」指用户克隆下来的 `video-studio` 目录。不知道它在哪就问用户，不要猜。
+
+开始做片前，先读工程里的 `README.md`。
+
+## 启动编辑器
+
+- Windows：用户双击「Video Studio」快捷方式（第一次需要先运行 `powershell -ExecutionPolicy Bypass -File studio/make-shortcut.ps1` 创建）。
+- 任何系统：在工程目录运行 `node studio/launch.mjs`，或者 `node studio/server.mjs` 后打开 http://127.0.0.1:4310/ 。
+- 改了 `studio/ui/` 下的界面代码，`launch.mjs` 会自动重新打包；用 `server.mjs` 启动时，要先手动运行 `node studio/build-ui.mjs`。
+
+## 配置
+
+`studio/config.json` 是通用默认值，随仓库分发。本机的路径写在 `studio/config.local.json` 里，这个文件不进 git。可配置的项：
+
+- `python`：装了 numpy 和 scipy 的 Python
+- `styleLibrary`：风格库目录，可选
+- `skillsDir`：skill 目录，默认 `~/.claude/skills`
+- `concurrency`：渲染并发数
+
+也可以用环境变量覆盖：`VIDEO_STUDIO_PYTHON`、`VIDEO_STUDIO_STYLES`、`VIDEO_STUDIO_SKILLS`。
+
+## 数据在哪
+
+一支片就是 `films/<id>/` 这个目录：
+
+```
+films/<id>/film.json        这支片的全部数据
+films/<id>/scenes/*.tsx     这支片自己的场景代码（不同的片互不影响）
+films/<id>/brief.md         制作单（编辑器生成）
+films/<id>/tasks.md         修改单：用户交给你的批注（编辑器生成）
+```
+
+`film.json` 的字段：
+
+| 字段 | 内容 |
+|---|---|
+| `brief` | 需求：`topic` 主题、`duration` 目标秒数、`ratio`、`resolution`、`fps`、`audience`、`platform`、`language`、`pace`、`narration`、`subtitles`、`music`、`sfx`、`extra` |
+| `shots` | 镜头，按顺序首尾相接：`{id, scene, dur, props, desc, status}`。`scene` 为空、`status:"todo"` 表示用户只写了描述 `desc`，还没做 |
+| `captions` | 底部说明字幕：`{id, t, dur, text}` |
+| `sfx` | 音效：`{id, t, kind, gain, desc}`。`kind` 为空表示用户只描述了想要的声音，由你从 `studio/audio.py` 的 `SFX` 里选或新增 |
+| `bgm` | BGM 片段：`{id, t, dur, mood, gain, desc}`。`mood` 为空同理 |
+| `notes` | 批注：`{id, t, text, target:{kind,id}, scope, status, reply}`。`target` 是它锚定的元素，`scope` 是 any / visual / audio / text，`status` 是 open / queued / done |
+| `styles`、`skills` | 用户选的风格编号和 skill |
+| `width`、`height`、`fps` | 由 `brief` 的比例、分辨率、帧率算出，编辑器保存时自动更新 |
+
+## 场景代码怎么写
+
+- 每个场景一个文件 `films/<id>/scenes/<场景名>.tsx`，导出同名组件（或 default）。镜头的 `scene` 填场景名。不需要手动注册：运行 `node studio/registry.mjs`（编辑器和导出也会自动运行）会生成 `src/registry.ts`。
+- 从 `../../../src/Film` 引入 `useShot`、`useFilm`，从 `../../../src/lib/anim` 引入动画工具。同一支片多个场景共用的代码放 `films/<id>/scenes/_shared/`。
+- 场景里用 `useShot()` 取 `{t, p, dur}`（`t` 是镜头内的局部秒数，`p` 是 props），用 `useFilm()` 取 `width`、`height`、`palette`。画面要适配 `brief.ratio`：竖屏、方形都要排得开，尺寸按 `Math.min(width, height)` 缩放。
+- 画面只由时间决定：不用 `Math.random`、`Date.now`、定时器或 CSS 动画。需要随机数就用 `hash()`。
+- **不要改 `src/Film.tsx` 或 `src/lib/`**。这是所有片共用的文件，一改所有镜头的缓存都失效。
+- 用户能在检查器里直接改的文字和数字放进 `props`。
+- 做完一个镜头，把它的 `status` 设为 `"done"`，保留用户写的 `desc`。
+
+## 流程 A：按制作单做新片（「按制作单做 <id>」）
+
+1. 读 `films/<id>/brief.md` 和 `film.json`。
+2. brief 列了风格就读每个风格的完整原文。风格库只读。
+3. 按 brief 勾选的 skill 逐个调用，借它们的审美、节奏和声音规则；时间轴和导出用本工程的。
+4. 多个风格融成一套统一的视觉语言。
+5. 已经有 `desc` 的镜头按描述做；没有镜头就按 brief 的主题和时长自己分镜。先写场景文件，再写 `film.json`，然后运行 `node studio/registry.mjs` 和 `npx tsc --noEmit`。
+6. 用 `node studio/stills.mjs <id> <秒> …` 抽静帧检查。
+7. 让用户在编辑器里预览（编辑器会自动载入你的改动），确认后再导出。
+
+## 流程 B：处理批注（「处理批注 <id>」）
+
+这是局部修改，**只改批注锚定的元素**，不要重做制作单，不要动其他镜头。
+
+1. 读 `films/<id>/tasks.md`，里面列着 `status` 为 queued 的批注、它锚定的元素和改动范围。
+2. 按 `scope` 决定改哪里：
+   - `text`：只改 props 或字幕文字。
+   - `visual`：改这个镜头的 props 或场景文件。场景被多个镜头共用时，复制一个新场景只给这个镜头用，别的镜头缓存不失效。
+   - `audio`：只改 `sfx`、`bgm`，或 `studio/audio.py`。不会触发任何镜头重渲。
+   - `any`：选影响最小的改法。
+3. 每处理一条，把它的 `status` 改成 `"done"`，在 `reply` 里用一句话写做了什么。用户不满意会在编辑器里重新打开。
+4. 运行 `node studio/cli-export.mjs <id> --status`，确认只有预期的镜头需要重渲。
+
+## 加新音效或新 BGM 情绪
+
+在 `studio/audio.py` 的 `SFX` 字典或 `bgm_clip()` 里加一项，再把新名字和中文名加进 `studio/ui/api.ts` 的 `SFX_KINDS` 或 `MOODS`，运行 `node studio/build-ui.mjs`。
+
+## 不要做的事
+
+- 不改风格库，不重建它的索引。
+- 不删 `out/<id>/segments/` 里的缓存，除非用户要求。缓存坏了只需删掉对应镜头的那个 mp4。
+- 不删用户的草稿。编辑器里删除的草稿在 `.trash/`。
+- 不覆盖用户导出过的成片。每次导出都带时间戳，`latest.mp4` 指向最近的一次。

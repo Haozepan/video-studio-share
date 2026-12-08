@@ -1,0 +1,7 @@
+{
+  "port": 4310,
+  "python": "python",
+  "styleLibrary": "",
+  "skillsDir": "~/.claude/skills",
+  "concurrency": 4
+}

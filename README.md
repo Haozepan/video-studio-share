@@ -1,0 +1,168 @@
+# Video Studio
+
+一个跑在本机的视频编辑器，用来做 [Remotion](https://www.remotion.dev/) 代码视频。灵感来自 [motion-showreel](https://github.com/ConardLi/garden-skills/tree/main/skills/motion-showreel) 的编辑器。
+
+- **实时预览**：直接运行场景代码，不用先渲染。
+- **分轨时间线**：画面、字幕、音效、BGM、批注各占一轨，可以拖动、改长度、改文字。
+- **只重渲改过的镜头**：每个镜头单独缓存，导出时没改的镜头直接复用，最后无损拼接成片。
+- **声音分轨**：BGM 和音效用代码合成（numpy），分开出轨，可单独调整。
+- **选风格、选 skill**（可选）：接入你自己的风格提示词库和 Claude Code skill，在界面里勾选后，生成一份「制作单」交给 Claude 去做。
+
+## 安装
+
+需要先装好：
+
+- [Node.js](https://nodejs.org/) 18 或更新
+- Python 3，装上 numpy 和 scipy：`pip install numpy scipy`
+- [ffmpeg](https://ffmpeg.org/download.html)，并加到 PATH
+
+然后：
+
+```bash
+git clone <本仓库地址> video-studio
+```
+```bash
+cd video-studio
+```
+```bash
+npm install
+```
+```bash
+npx remotion browser ensure
+```
+
+最后一步会下载 Remotion 渲染用的 Chrome（约 110 MB）。
+
+`python` 命令不是上面那个 Python 的话（比如用 conda 环境），新建 `studio/config.local.json` 指定它，格式见 `studio/config.example.json`。这个文件不会进 git。
+
+## 启动
+
+```bash
+node studio/launch.mjs
+```
+
+它会自动打包界面、在后台启动服务，然后用 Edge 或 Chrome 打开一个独立窗口，没有地址栏和标签页。打不开独立窗口时，会改用默认浏览器打开。地址是 http://127.0.0.1:4310/ 。
+
+**Windows 上像软件一样打开**：运行一次下面这条，桌面和开始菜单里就会出现「Video Studio」快捷方式，以后双击就行。
+
+```bash
+powershell -ExecutionPolicy Bypass -File studio/make-shortcut.ps1
+```
+
+关掉窗口后服务还在后台运行，要停止它：
+
+```bash
+node studio/launch.mjs --stop
+```
+
+开发界面时也可以直接运行 `node studio/server.mjs`；改了 `studio/ui/` 下的代码，要先运行 `node studio/build-ui.mjs`。
+
+## 配置（可选）
+
+`studio/config.json` 是默认值。本机设置写进 `studio/config.local.json`，它会覆盖默认值，并且不进 git：
+
+| 项 | 作用 | 默认 |
+|---|---|---|
+| `python` | 装了 numpy 和 scipy 的 Python | `python` |
+| `styleLibrary` | 风格库目录（见下） | 不配置 |
+| `skillsDir` | Claude Code 的 skill 目录 | `~/.claude/skills` |
+| `concurrency` | 渲染并发数 | 4 |
+| `port` | 端口 | 4310 |
+
+也可以用环境变量覆盖：`VIDEO_STUDIO_PYTHON`、`VIDEO_STUDIO_STYLES`、`VIDEO_STUDIO_SKILLS`。
+
+**风格库**：一个目录，里面有 `风格提示词/<分类>/<编号>_<名称>.md`，同名 `.jpg` 作为静帧（可以没有）。每个 `.md` 的开头写几行元数据：
+
+```markdown
+# L60 风格名称
+- 分类：…
+- 长什么样：…
+- 适合：…
+- 关键词：…
+```
+
+编号是字母加数字，比如 `L60`、`K10`。不配置风格库也能正常剪辑和导出，只是「风格」页是空的。
+
+## Claude Code skill
+
+`skill/SKILL.md` 是配套的 Claude Code skill。把它复制到 `~/.claude/skills/video-studio/SKILL.md`，Claude 就会按本工程的约定写场景，还能读制作单和批注。
+
+## 用法
+
+打开后先到**主页**：
+
+- **开始创作**：填片名、主题、目标时长、比例（16:9 / 9:16 / 1:1 / 4:3 / 3:4 / 21:9）、分辨率（720p–4K）、帧率，建一个空白草稿。
+- **风格预选 / Skill 预选**：选好后显示在主页上，之后新建的草稿都会带上。每支草稿也能在编辑器里单独改。
+- **本地草稿**：所有片子，带缩略图、修改时间、大小、时长。可以搜索、排序、重命名、复制、删除（删除会移到 `.trash/`）。
+
+**编辑器**右侧有五个面板：检查器、批注、制作单、风格 / Skill、导出。
+
+| 想做什么 | 怎么做 |
+|---|---|
+| 预览 | 空格播放，← → 逐帧，点时间线跳转 |
+| 加一个镜头 | 点「＋镜头」，会出现一个空白镜头和描述框，写下这个镜头要什么。字幕、音效、BGM 也一样，新加的都是空白 |
+| 改已做好的镜头 | 点画面轨上的镜头块，在检查器里改文字、数字和时长，预览马上更新 |
+| 改字幕、音效、BGM | 拖动改时间，拖右边缘改长度，在检查器里改文字、音色、音量 |
+| 局部修改 | 选中一个元素，在检查器底部写批注（可以限定只改画面、声音或文字），到「批注」页点「交给 Claude」，在 Claude Code 里说「处理批注 \<id\>」。Claude 只改批注锚定的元素，改完批注会变成 ✓ 并附一句回复，不满意可以重新打开 |
+| 整片制作 | 在「制作单」页填主题、时长、比例、分辨率、帧率、受众、平台、语言、节奏、旁白、字幕、BGM、音效和补充要求，点「生成制作单」，在 Claude Code 里说「按制作单做 \<id\>」 |
+| 导出 | 「导出」页。带 ● 的镜头会重渲，✓ 的直接复用，✎（待制作）的导出成描述卡片 |
+
+Claude 改了 `film.json` 之后，编辑器会自动重新载入。
+
+也可以不开编辑器，用命令行导出：
+
+```bash
+node studio/cli-export.mjs sample
+```
+
+查看哪些镜头已缓存：`node studio/cli-export.mjs sample --status`
+
+## 目录
+
+```
+films/<id>/film.json     一支片的全部数据：需求、镜头、字幕、音效、BGM、批注、风格、skill
+films/<id>/scenes/       这支片自己的场景代码，一个场景一个文件
+films/<id>/brief.md      制作单（编辑器生成，给 Claude 读）
+films/<id>/tasks.md      修改单（批注交给 Claude 时生成）
+src/registry.ts          场景注册表，自动生成（node studio/registry.mjs）
+src/Film.tsx             把镜头、字幕、音频拼成一支片（公共）
+src/lib/                 公共动画工具
+studio/                  编辑器服务、界面、导出、声音合成、启动器、图标
+studio/config.json       默认配置（本机设置写进 config.local.json）
+skill/SKILL.md           配套的 Claude Code skill
+out/<id>/segments/       镜头缓存（文件名就是指纹）
+out/<id>/latest.mp4      最近一次导出的成片
+```
+
+## 缓存规则
+
+每个镜头的指纹由下面这些内容算出：
+
+- 它的场景文件，以及这支片的 `scenes/_shared/`
+- 它的 props
+- 它的时长
+- 画布尺寸、帧率、调色板
+- 落在它时间段里的字幕
+- 公共文件：`src/Film.tsx`、`src/lib/`、`package-lock.json`
+
+只要其中任何一项变了，这个镜头就会重渲。所以：
+
+- 改某个镜头的文字或时长 → 只重渲这一个镜头。
+- 改某个场景文件（比如 `Title.tsx`）→ 这支片里用这个场景的镜头都重渲，别的片不受影响。
+- 改比例、分辨率或帧率 → 整片重渲。
+- 改公共文件 → 整片重渲。
+- 改音效或 BGM → 一个镜头都不重渲，只重新合成声音，再重新拼接。
+
+在样片上的实测：整片 3 个镜头首次导出 26 秒；只改一个镜头的文字后再导出，用时 9–18 秒，只渲染了这一个镜头。
+
+## 已知限制
+
+- 音色和 BGM 情绪是 `studio/audio.py` 里预设的几种。要新音色，得改这个文件。
+- 拖动镜头的时长时，后面的镜头会整体顺延，字幕、音效和 BGM 不会跟着移动，需要手动调整。
+- 复杂镜头在实时预览里可能掉帧，导出的帧不受影响。
+- 风格库只读，编辑器从不写入。
+- 独立窗口需要装有 Edge 或 Chrome（Windows、macOS、Linux 都找），找不到就用默认浏览器打开。桌面快捷方式脚本只支持 Windows。我只在 Windows 上测过。
+
+## 许可
+
+MIT。

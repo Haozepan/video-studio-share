@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- Video Studio 图标：深色圆角底，一条镜头轨（三段胶片块，中间那段高亮 = 只重渲的那一段），上面一个播放头。 -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2a2438"/>
+      <stop offset="0.55" stop-color="#16141c"/>
+      <stop offset="1" stop-color="#0d0c10"/>
+    </linearGradient>
+    <linearGradient id="glow" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#ff7a59"/>
+      <stop offset="1" stop-color="#f6d392"/>
+    </linearGradient>
+    <linearGradient id="sheen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.10"/>
+      <stop offset="0.5" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="soft" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="14"/>
+    </filter>
+  </defs>
+  <rect x="16" y="16" width="480" height="480" rx="108" fill="url(#bg)"/>
+  <rect x="16" y="16" width="480" height="480" rx="108" fill="url(#sheen)"/>
+  <rect x="16.5" y="16.5" width="479" height="479" rx="107.5" fill="none" stroke="#ffffff" stroke-opacity="0.08" stroke-width="3"/>
+
+  <!-- 播放三角 -->
+  <path d="M206 120 L206 248 L318 184 Z" fill="#f2efe8" stroke="#f2efe8" stroke-width="18" stroke-linejoin="round"/>
+
+  <!-- 时间轨：三段 -->
+  <g transform="translate(0 0)">
+    <rect x="80" y="318" width="96" height="74" rx="16" fill="#3b3a46"/>
+    <rect x="336" y="318" width="96" height="74" rx="16" fill="#3b3a46"/>
+    <rect x="192" y="318" width="128" height="74" rx="16" fill="url(#glow)" filter="url(#soft)" opacity="0.75"/>
+    <rect x="192" y="318" width="128" height="74" rx="16" fill="url(#glow)"/>
+    <!-- 胶片孔 -->
+    <g fill="#16141c" opacity="0.55">
+      <rect x="206" y="328" width="14" height="10" rx="3"/><rect x="234" y="328" width="14" height="10" rx="3"/><rect x="262" y="328" width="14" height="10" rx="3"/><rect x="290" y="328" width="14" height="10" rx="3"/>
+      <rect x="206" y="372" width="14" height="10" rx="3"/><rect x="234" y="372" width="14" height="10" rx="3"/><rect x="262" y="372" width="14" height="10" rx="3"/><rect x="290" y="372" width="14" height="10" rx="3"/>
+    </g>
+    <!-- 第二条轨（音频）-->
+    <rect x="80" y="410" width="352" height="22" rx="11" fill="#3b3a46" opacity="0.7"/>
+    <path d="M96 421 h20 l6 -7 l8 14 l8 -14 l8 14 l6 -7 h40 l6 -6 l8 12 l8 -12 l6 6 h70 l6 -8 l8 16 l8 -16 l6 8 h56" fill="none" stroke="#b48cf0" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" opacity="0.9"/>
+  </g>
+  <!-- 播放头 -->
+  <rect x="249" y="296" width="14" height="150" rx="7" fill="#e5484d"/>
+  <path d="M236 290 h40 l-20 22 z" fill="#e5484d"/>
+</svg>

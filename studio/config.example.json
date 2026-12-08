@@ -1,0 +1,7 @@
+{
+  "_说明": "复制成 studio/config.local.json 再改。这个文件不进 git，只覆盖你填的那几项。",
+  "python": "C:/path/to/python.exe",
+  "styleLibrary": "D:/path/to/style-library",
+  "skillsDir": "~/.claude/skills",
+  "concurrency": 6
+}
