@@ -27,6 +27,14 @@ export function shotTimes(film) {
 export function describeTarget(film, note) {
   const t = note.t ?? 0, tg = note.target || {};
   const shots = shotTimes(film);
+  if (tg.kind === "range") {
+    const t1 = note.t1 ?? t + 2;
+    const inShots = shots.filter((s) => s.t0 < t1 && s.t1 > t).map((s) => `${s.id}${s.scene ? "（" + s.scene + "）" : "（未制作）"}`);
+    const caps = film.captions.filter((c) => c.t < t1 && c.t + c.dur > t).map((c) => c.id);
+    const fx = film.sfx.filter((e) => e.t >= t && e.t < t1).map((e) => e.id);
+    const bg = film.bgm.filter((b) => b.t < t1 && b.t + b.dur > t).map((b) => b.id);
+    return `时间段 ${fmt(t)}–${fmt(t1)}：涉及镜头 ${inShots.join("、") || "无"}；字幕 ${caps.join("、") || "无"}；音效 ${fx.join("、") || "无"}；BGM ${bg.join("、") || "无"}。这一段里的内容都可以改，段外的不要动`;
+  }
   if (tg.kind === "caption") { const c = film.captions.find((x) => x.id === tg.id); return c ? `字幕 ${c.id}「${c.text}」（${fmt(c.t)}–${fmt(c.t + c.dur)}）` : `字幕 ${tg.id}（已删除）`; }
   if (tg.kind === "sfx") { const e = film.sfx.find((x) => x.id === tg.id); return e ? `音效 ${e.id}（${e.kind}，${fmt(e.t)}）${e.desc ? "：" + e.desc : ""}` : `音效 ${tg.id}（已删除）`; }
   if (tg.kind === "bgm") { const b = film.bgm.find((x) => x.id === tg.id); return b ? `BGM ${b.id}（${b.mood}，${fmt(b.t)}–${fmt(b.t + b.dur)}）${b.desc ? "：" + b.desc : ""}` : `BGM ${tg.id}（已删除）`; }
@@ -98,13 +106,13 @@ ${shots.length ? "| # | id | 时间 | 时长 | 场景 | 描述 |\n|---|---|---|-
 }
 
 export function tasksMarkdown(id, film) {
-  const open = (film.notes || []).filter((n) => (n.status || (n.done ? "done" : "open")) !== "done");
+  const open = (film.notes || []).filter((n) => n.status === "queued");
   return `# 修改单 · ${film.title}
 
-> Video Studio 生成于 ${new Date().toLocaleString("zh-CN")}。在 Claude Code 里说「处理批注 ${id}」。
-> 只改下面列出的元素，其余镜头、字幕、音效保持不变（它们的缓存会被复用）。
+> Video Studio 生成于 ${new Date().toLocaleString("zh-CN")}。
+> 只改下面列出的元素或时间段，其余镜头、字幕、音效保持不变（它们的缓存会被复用）。
 
-${open.length ? open.map((n, i) => `## ${i + 1}. [${n.id}] ${fmt(n.t ?? 0)} · ${describeTarget(film, n)}
+${open.length ? open.map((n, i) => `## ${i + 1}. [${n.id}] ${fmt(n.t ?? 0)}${n.t1 != null ? "–" + fmt(n.t1) : ""} · ${describeTarget(film, n)}
 
 ${n.text}
 ${n.scope ? `\n改动范围：${{ visual: "只改画面", audio: "只改声音", text: "只改文字", any: "不限" }[n.scope] || n.scope}` : ""}

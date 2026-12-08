@@ -135,3 +135,19 @@ a { color: var(--acc); cursor: pointer; }
 .modal { width: 560px; max-width: 92vw; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 20px 22px; box-shadow: 0 20px 60px rgba(0,0,0,.6); }
 .modal h2 { margin: 0 0 8px; } .row3 { display:grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
 .modal-actions { display:flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+/* 段落批注、Claude 进度 */
+.blk.note.range { padding: 0 6px; background: rgba(229,72,77,.28) !important; border: 1px solid var(--red); color: #ffd0d1; }
+.blk.note.range.done { background: rgba(63,143,76,.28) !important; border-color: #3f8f4c; color: #c8f0cf; }
+.blk.note.range.queued { background: rgba(91,127,214,.3) !important; border-color: #5b7fd6; }
+.range-band { position:absolute; top: 22px; bottom: 0; background: rgba(229,72,77,.08); border-left: 1px dashed var(--red); border-right: 1px dashed var(--red); z-index: 0; pointer-events: none; }
+button.note-add { border-color: #6b2f31; color: #ff9b9e; }
+.agentbar { margin: -2px 0 12px; padding: 10px 12px; border: 1px solid #34467a; background: #121a2c; border-radius: 8px; }
+.agentbar.done { border-color: #2f5b37; background: #122016; } .agentbar.failed { border-color: #6b2f31; background: #211315; } .agentbar.cancelled { opacity: .7; }
+.agent-h { display:flex; align-items:center; gap: 8px; } .agent-h button { padding: 1px 8px; }
+.agentbar .bar i { background: linear-gradient(90deg, #5b7fd6, #9ab8ff); transition: width .6s; } .agentbar.done .bar i { background: #3f8f4c; }
+.agentbar.running .bar i, .agentbar.building .bar i { background-size: 200% 100%; animation: agentflow 1.4s linear infinite; background-image: linear-gradient(90deg, #5b7fd6, #9ab8ff, #5b7fd6); }
+@keyframes agentflow { to { background-position: -200% 0; } }
+.agent-step { font-size: 12px; color: var(--mute); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.agentbar.done .agent-step { white-space: normal; }
+.transport button, .tc, .transport .small { white-space: nowrap; flex: none; } .transport { overflow-x: auto; overflow-y: hidden; }
+.transport .grow { min-width: 4px; }

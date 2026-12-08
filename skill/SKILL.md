@@ -46,7 +46,7 @@ films/<id>/tasks.md         修改单：用户交给你的批注（编辑器生�
 | `captions` | 底部说明字幕：`{id, t, dur, text}` |
 | `sfx` | 音效：`{id, t, kind, gain, desc}`。`kind` 为空表示用户只描述了想要的声音，由你从 `studio/audio.py` 的 `SFX` 里选或新增 |
 | `bgm` | BGM 片段：`{id, t, dur, mood, gain, desc}`。`mood` 为空同理 |
-| `notes` | 批注：`{id, t, text, target:{kind,id}, scope, status, reply}`。`target` 是它锚定的元素，`scope` 是 any / visual / audio / text，`status` 是 open / queued / done |
+| `notes` | 批注：`{id, t, t1?, text, target, scope, status, reply}`。`target` 是 `{kind,id}` 锚定的元素，或 `{kind:"range"}` 表示 `t`–`t1` 这段时间；`scope` 是 any / visual / audio / text；`status` 是 open / queued / done |
 | `styles`、`skills` | 用户选的风格编号和 skill |
 | `width`、`height`、`fps` | 由 `brief` 的比例、分辨率、帧率算出，编辑器保存时自动更新 |
 
@@ -72,15 +72,17 @@ films/<id>/tasks.md         修改单：用户交给你的批注（编辑器生�
 
 ## 流程 B：处理批注（「处理批注 <id>」）
 
-这是局部修改，**只改批注锚定的元素**，不要重做制作单，不要动其他镜头。
+这是局部修改，**只改批注锚定的元素或时间段**，不要重做制作单，不要动其他镜头。编辑器里点「交给 Claude」时，也是用这个流程在后台调用 `claude -p`。
 
-1. 读 `films/<id>/tasks.md`，里面列着 `status` 为 queued 的批注、它锚定的元素和改动范围。
+1. 读 `films/<id>/tasks.md`，里面列着 `status` 为 queued 的批注、它锚定的元素和改动范围。没有 tasks.md 时，处理 `film.json` 里 status 不是 done 的批注。
+   - 段落批注（`target.kind` 为 range）：`t`–`t1` 这段时间里的镜头、字幕、音效、BGM 都可以改，段外不动。跨了镜头边界时，只改落在这段里的部分（必要时拆分镜头）。
+   - 锚定到「待制作」镜头的批注，就是让你按它的 `desc` 把这个镜头做出来。
 2. 按 `scope` 决定改哪里：
    - `text`：只改 props 或字幕文字。
    - `visual`：改这个镜头的 props 或场景文件。场景被多个镜头共用时，复制一个新场景只给这个镜头用，别的镜头缓存不失效。
    - `audio`：只改 `sfx`、`bgm`，或 `studio/audio.py`。不会触发任何镜头重渲。
    - `any`：选影响最小的改法。
-3. 每处理一条，把它的 `status` 改成 `"done"`，在 `reply` 里用一句话写做了什么。用户不满意会在编辑器里重新打开。
+3. **每处理完一条就立刻**把它的 `status` 改成 `"done"`，在 `reply` 里用一句话写做了什么。编辑器按这个显示进度。用户不满意会在编辑器里重新打开。
 4. 运行 `node studio/cli-export.mjs <id> --status`，确认只有预期的镜头需要重渲。
 
 ## 加新音效或新 BGM 情绪

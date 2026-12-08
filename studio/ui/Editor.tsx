@@ -12,7 +12,7 @@ import { SkillPicker, StylePicker } from "./Pickers";
    · 风格 / Skill：这支片用的风格与 skill
    · 导出：分段缓存导出，和制作完全分开 */
 
-type Tab = "inspect" | "notes" | "brief" | "style" | "export";
+type Tab = "inspect" | "notes" | "brief" | "style" | "skill" | "export";
 const listOf = (f: any, k: string) => (k === "shot" ? f.shots : k === "caption" ? f.captions : k === "sfx" ? f.sfx : k === "bgm" ? f.bgm : (f.notes ||= []));
 
 async function peaks(url: string, n = 1200): Promise<number[]> {
@@ -22,7 +22,6 @@ async function peaks(url: string, n = 1200): Promise<number[]> {
   for (let i = 0; i < n; i++) { let m = 0; for (let j = i * step; j < Math.min(d.length, (i + 1) * step); j++) m = Math.max(m, Math.abs(d[j])); out.push(m / mx); }
   return out;
 }
-const copy = async (s: string) => { try { await navigator.clipboard.writeText(s); return true; } catch { return false; } };
 
 export const Editor: React.FC<{ id: string; home: () => void }> = ({ id, home }) => {
   const [film, setFilm] = useState<any>(null);
@@ -32,7 +31,7 @@ export const Editor: React.FC<{ id: string; home: () => void }> = ({ id, home })
   const [cached, setCached] = useState<Record<string, boolean>>({}), [scenes, setScenes] = useState<string[]>([]);
   const [audio, setAudio] = useState(""), [audioDirty, setAudioDirty] = useState(true), [wave, setWave] = useState<any>({});
   const [msg, setMsg] = useState(""), [job, setJob] = useState<any>(null), [saved, setSaved] = useState(true);
-  const [mdOut, setMdOut] = useState<{ kind: string; file: string; md: string } | null>(null);
+  const [agent, setAgent] = useState<any>(null);
   const [noteDraft, setNoteDraft] = useState(""), [noteScope, setNoteScope] = useState("any");
   const player = useRef<PlayerRef>(null);
   const hist = useRef<{ past: any[]; future: any[]; lastKey: string }>({ past: [], future: [], lastKey: "" });
@@ -48,14 +47,16 @@ export const Editor: React.FC<{ id: string; home: () => void }> = ({ id, home })
   // Claude 在外面改了 film.json（处理批注 / 做镜头）时，编辑器自动载入（只在没有未保存改动时）
   useEffect(() => {
     const iv = setInterval(async () => {
-      if (!filmRef.current || !saved) return;
+      if (!filmRef.current || !saved || busyRef.current) return;
       const f = await api(`/api/film/${id}`).catch(() => null);
       if (f && f.updatedAt !== filmRef.current.updatedAt) { setFilm(f); refresh(); setAudioDirty(true); say("检测到外部修改，已重新载入"); }
     }, 2500);
     return () => clearInterval(iv);
   }, [id, saved]);
 
+  const busyRef = useRef(false);
   const change = useCallback((mut: (f: any) => void, merge?: string) => {
+    if (busyRef.current) { say("Claude 正在修改这支片，等它改完再编辑"); return; }
     setFilm((prev: any) => {
       const next = clone(prev); mut(next);
       const H = hist.current;
@@ -98,6 +99,27 @@ export const Editor: React.FC<{ id: string; home: () => void }> = ({ id, home })
     return () => clearInterval(iv);
   }, [job?.status]);
 
+  // Claude 任务进度（处理批注 / 按制作单做）。打开编辑器时也查一次，接上正在跑的任务
+  useEffect(() => {
+    api("/api/claude").then((r) => { (window as any).__uiVersion = r.uiVersion; if (r.agent && r.agent.film === id) setAgent(r.agent); }).catch(() => {});
+    const m = sessionStorage.getItem("vs-agent-msg"); if (m) { sessionStorage.removeItem("vs-agent-msg"); setTimeout(() => say(m), 300); }
+  }, [id]);
+  useEffect(() => {
+    if (!agent || (agent.status !== "running" && agent.status !== "building")) return;
+    const iv = setInterval(async () => {
+      const a = (await api("/api/claude")).agent; setAgent(a);
+      if (a && a.status !== "running" && a.status !== "building") {
+        clearInterval(iv);
+        // 场景代码变了：重新载入页面，拿到新打包的预览
+        if (a.uiVersion && a.uiVersion !== (window as any).__uiVersion) { sessionStorage.setItem("vs-agent-msg", a.status === "done" ? "Claude 改完了，预览已更新" : ""); location.reload(); return; } const f = await api(`/api/film/${id}`); setFilm(f); setSaved(true); refresh(); setAudioDirty(true);
+        say(a.status === "done" ? "Claude 改完了，预览已更新" : a.status === "cancelled" ? "已取消" : "Claude 没能完成");
+      }
+    }, 1000);
+    return () => clearInterval(iv);
+  }, [agent?.status, agent?.id]);
+  const busy = (agent?.status === "running" || agent?.status === "building") && agent.film === id;
+  busyRef.current = !!busy;
+
   const inputProps = useMemo(() => ({ film, filmId: id, audio: audioDirty ? "" : audio }), [film, audio, audioDirty]);
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
@@ -115,6 +137,7 @@ export const Editor: React.FC<{ id: string; home: () => void }> = ({ id, home })
   const duration = filmFrames(film) / film.fps;
   const seek = (t: number) => player.current?.seekTo(Math.round(t * film.fps));
   const selected = sel ? listOf(film, sel.kind).find((x: any) => x.id === sel.id) : null;
+  const nst = (n: Note) => { const s = noteStatus(n); return s === "queued" && !busy ? "open" : s; };
   const shotStart = (sid: string) => { let a = 0; for (const s of film.shots) { if (s.id === sid) return a; a += Math.round(s.dur * film.fps) / film.fps; } return 0; };
   const shotAt = (t: number) => { let a = 0; for (const s of film.shots) { const b = a + Math.round(s.dur * film.fps) / film.fps; if (t >= a && t < b) return s; a = b; } return film.shots.at(-1); };
 
@@ -138,7 +161,7 @@ export const Editor: React.FC<{ id: string; home: () => void }> = ({ id, home })
   const moveShot = (d: number) => change((f) => { const i = f.shots.findIndex((x: any) => x.id === sel!.id), j = i + d; if (j < 0 || j >= f.shots.length) return; [f.shots[i], f.shots[j]] = [f.shots[j], f.shots[i]]; });
   const setBrief = (k: string, v: any) => change((f) => { f.brief ||= {}; f.brief[k] = v; }, `brief:${k}`);
 
-  // 批注：默认锚到当前选中的元素；没选中就锚到播放头所在的镜头
+  // 元素批注：锚到当前选中的元素；没选中就锚到播放头所在的镜头
   const addNote = (text: string) => {
     if (!text.trim()) return;
     const target = sel && sel.kind !== "note" ? { kind: sel.kind, id: sel.id } : film.shots.length ? { kind: "shot", id: shotAt(time).id } : undefined;
@@ -146,14 +169,20 @@ export const Editor: React.FC<{ id: string; home: () => void }> = ({ id, home })
     change((f) => { f.notes ||= []; f.notes.push({ id: uid("n", f.notes), t: +(+t).toFixed(2), text: text.trim(), target, scope: noteScope, status: "open", createdAt: new Date().toISOString() }); });
     setNoteDraft(""); say("已加批注");
   };
-  const writeMd = async (kind: "brief" | "tasks") => {
-    if (kind === "tasks") change((f) => { for (const n of f.notes || []) if (noteStatus(n) === "open") n.status = "queued"; });
-    await new Promise((r) => setTimeout(r, 50));
-    const r = await api(`/api/${kind}/${id}`, { film: filmRef.current }); setSaved(true);
-    const cmd = kind === "brief" ? `按制作单做 ${id}` : `处理批注 ${id}`;
-    const ok = await copy(cmd);
-    setMdOut({ kind, file: r.file, md: r.markdown });
-    say(`已写入 ${r.file}${ok ? `，并复制了「${cmd}」，粘贴给 Claude 即可` : ""}`);
+  // 段落批注：从播放头开始框一段时间（默认 3 秒，可在时间线上拖动、拉长），这一段里的画面、字幕、声音都可以改
+  const addRangeNote = () => {
+    const t0 = +Math.min(time, Math.max(0, duration - 0.5)).toFixed(2), t1 = +Math.min(duration, t0 + 3).toFixed(2);
+    const nid = uid("n", film.notes || []);
+    change((f) => { f.notes ||= []; f.notes.push({ id: nid, t: t0, t1, text: "", target: { kind: "range" }, scope: "any", status: "open", createdAt: new Date().toISOString() }); });
+    setSel({ kind: "note", id: nid }); setTab("inspect");
+  };
+  const runAgent = async (kind: "brief" | "tasks") => {
+    try {
+      clearTimeout(saveT.current);
+      const a = await api(`/api/claude/${id}`, { kind, film: filmRef.current });
+      setAgent(a); setSaved(true);
+      const f = await api(`/api/film/${id}`); setFilm(f);
+    } catch (e: any) { say("⚠ " + e.message); }
   };
   const startExport = async () => { try { if (!saved) await saveNow(); setJob(await api(`/api/export/${id}`, {})); } catch (e: any) { say("⚠ " + e.message); } };
 
@@ -179,7 +208,7 @@ export const Editor: React.FC<{ id: string; home: () => void }> = ({ id, home })
       </div>
     );
     const related = sel.kind !== "note" ? notesFor(sel.kind, sel.id) : [];
-    const relatedList = related.length ? <div className="related"><h4>这个元素的批注</h4>{related.map((n: Note) => <div key={n.id} className={"note-mini " + noteStatus(n)} onClick={() => { setSel({ kind: "note", id: n.id }); }}>{noteStatus(n) === "done" ? "✓" : noteStatus(n) === "queued" ? "⧗" : "✎"} {n.text}{n.reply ? <div className="muted small">↳ {n.reply}</div> : null}</div>)}</div> : null;
+    const relatedList = related.length ? <div className="related"><h4>这个元素的批注</h4>{related.map((n: Note) => <div key={n.id} className={"note-mini " + nst(n)} onClick={() => { setSel({ kind: "note", id: n.id }); }}>{nst(n) === "done" ? "✓" : nst(n) === "queued" ? "⧗" : "✎"} {n.text}{n.reply ? <div className="muted small">↳ {n.reply}</div> : null}</div>)}</div> : null;
 
     if (sel.kind === "shot") {
       const todo = !selected.scene;
@@ -194,7 +223,7 @@ export const Editor: React.FC<{ id: string; home: () => void }> = ({ id, home })
           {Object.entries(selected.props || {}).map(([k, v]) => typeof v === "number" ? <React.Fragment key={k}>{num(k, v as number, (n) => setProp(k, n), 1)}</React.Fragment> : typeof v === "string" ? <React.Fragment key={k}>{txt(k, v, (s) => setProp(k, s))}</React.Fragment> : null)}
           <p className="muted small">{cached[selected.id] ? "✓ 已缓存：导出时直接复用" : "● 改过：导出时会重渲这个镜头"}</p>
         </>)}
-        {todo && <p className="muted small">写好描述后，到「批注」页点「交给 Claude」，或在「制作单」里整体生成。做好后这里会出现场景和可直接改的参数。{scenes.length ? "" : ""}</p>}
+        {todo && <p className="muted small">写好描述后，在下面加一条批注「做这个镜头」交给 Claude，或在「制作单」里整片交给 Claude。做好后这里会出现场景和可直接改的参数。</p>}
         {todo && scenes.length > 0 && <label className="f"><span>或者套用这支片已有的场景</span><select value="" onChange={(e) => e.target.value && change((f) => { const s = f.shots.find((x: any) => x.id === sel!.id); s.scene = e.target.value; s.status = "done"; })}><option value="">选择…</option>{scenes.map((s) => <option key={s}>{s}</option>)}</select></label>}
         {relatedList}{NoteBox()}
       </>);
@@ -222,27 +251,46 @@ export const Editor: React.FC<{ id: string; home: () => void }> = ({ id, home })
     </>);
     // 批注
     const tg = selected.target;
-    const tgItem = tg ? listOf(film, tg.kind).find((x: any) => x.id === tg.id) : null;
+    const isRange = tg?.kind === "range";
+    const tgItem = tg && !isRange ? listOf(film, tg.kind).find((x: any) => x.id === tg.id) : null;
+    const st = nst(selected);
     return (<>
-      <h3>批注 {selected.id} <span className={"pill " + noteStatus(selected)}>{({ open: "待处理", queued: "已交给 Claude", done: "已处理" } as any)[noteStatus(selected)]}</span></h3>
-      <div className="muted small">锚定：{tg ? <a onClick={() => setSel({ kind: tg.kind, id: tg.id })}>{({ shot: "镜头", caption: "字幕", sfx: "音效", bgm: "BGM" } as any)[tg.kind]} {tg.id}{tgItem ? "" : "（已删除）"}</a> : "无"} · {fmt(selected.t)}</div>
-      {txt("想怎么改", selected.text, (s) => set("text", s), true)}
+      <h3>{isRange ? "段落批注" : "批注"} {selected.id} <span className={"pill " + st}>{({ open: "待处理", queued: "Claude 处理中", done: "已处理" } as any)[st]}</span></h3>
+      {isRange ? (<>
+        <div className="muted small">这一段里的画面、字幕、音效、BGM 都可以改，段外不动。也可以在时间线的批注轨上拖动、拉长。</div>
+        <div className="row">{num("从（秒）", selected.t, (n) => set("t", Math.max(0, Math.min(n, (selected.t1 ?? n + 1) - 0.1))), 0.1)}{num("到（秒）", selected.t1, (n) => set("t1", Math.min(duration, Math.max(n, selected.t + 0.1))), 0.1)}</div>
+      </>) : <div className="muted small">锚定：{tg ? <a onClick={() => setSel({ kind: tg.kind as any, id: tg.id! })}>{({ shot: "镜头", caption: "字幕", sfx: "音效", bgm: "BGM" } as any)[tg.kind]} {tg.id}{tgItem ? "" : "（已删除）"}</a> : "无"} · {fmt(selected.t)}</div>}
+      {txt("想怎么改", selected.text, (s) => set("text", s), true, isRange ? "比如：这几秒节奏太慢，整段重做，换成数字飞入的效果" : "")}
       <label className="f"><span>改动范围</span><select value={selected.scope || "any"} onChange={(e) => set("scope", e.target.value, false)}><option value="any">不限</option><option value="visual">只改画面</option><option value="audio">只改声音</option><option value="text">只改文字</option></select></label>
       {selected.reply && <div className="reply">Claude：{selected.reply}</div>}
       <div className="row">
-        {noteStatus(selected) === "done" ? <button onClick={() => change((f) => { const n = f.notes.find((x: any) => x.id === sel!.id); n.status = "open"; n.done = false; })}>不满意，重新打开</button>
+        {st === "done" ? <button onClick={() => change((f) => { const n = f.notes.find((x: any) => x.id === sel!.id); n.status = "open"; n.done = false; })}>不满意，重新打开</button>
           : <button onClick={() => change((f) => { const n = f.notes.find((x: any) => x.id === sel!.id); n.status = "done"; })}>标为已处理</button>}
-        <button className="primary" onClick={() => writeMd("tasks")}>交给 Claude</button>
+        <button className="primary" disabled={busy || !selected.text?.trim()} onClick={() => runAgent("tasks")}>交给 Claude</button>
       </div>
     </>);
   };
 
+  // Claude 进度条：右侧面板顶部常驻，任何页都能看到
+  const AgentBar = () => !agent || agent.film !== id ? null : (
+    <div className={"agentbar " + agent.status}>
+      <div className="agent-h">
+        <b>{agent.kind === "brief" ? "Claude 按制作单制作" : "Claude 局部修改"}</b>
+        <span className="muted small">{agent.status === "running" || agent.status === "building" ? `${agent.total ? `批注 ${agent.done}/${agent.total} · ` : ""}${agent.steps || 0} 步 · ${Math.round((Date.now() - (agent.startedAt || Date.now())) / 1000)} 秒` : agent.status === "done" ? `完成${agent.total ? ` · 批注 ${agent.done}/${agent.total}` : ""}${agent.cost ? ` · $${agent.cost.toFixed(2)}` : ""}` : agent.status === "cancelled" ? "已取消" : "失败"}</span>
+        <span className="grow" />
+        {agent.status === "running" ? <button onClick={() => api("/api/claude/cancel", {})}>取消</button> : agent.status === "building" ? null : <button className="ghost" onClick={() => setAgent(null)}>✕</button>}
+      </div>
+      <div className="bar"><i style={{ width: `${Math.round((agent.progress || 0) * 100)}%` }} /></div>
+      <div className="agent-step">{agent.error ? <span className="error">{agent.error}</span> : agent.status === "running" || agent.status === "building" ? agent.phase : (agent.summary || "").slice(0, 200)}</div>
+    </div>
+  );
+
   const notes: Note[] = film.notes || [];
-  const openN = notes.filter((n) => noteStatus(n) === "open").length, queuedN = notes.filter((n) => noteStatus(n) === "queued").length;
+  const openN = notes.filter((n) => nst(n) === "open" && n.text?.trim()).length;
   const todoShots = film.shots.filter((s: any) => !s.scene).length;
   const b = film.brief || {};
   const cachedCount = film.shots.filter((s: any) => cached[s.id]).length;
-  const TABS: [Tab, string][] = [["inspect", "检查器"], ["notes", `批注${openN + queuedN ? ` ${openN + queuedN}` : ""}`], ["brief", "制作单"], ["style", "风格 / Skill"], ["export", "导出"]];
+  const TABS: [Tab, string][] = [["inspect", "检查器"], ["notes", `批注${openN ? " " + openN : ""}`], ["brief", "制作单"], ["style", `风格${film.styles?.length ? " " + film.styles.length : ""}`], ["skill", `Skill${film.skills?.length ? " " + film.skills.length : ""}`], ["export", "导出"]];
 
   return (
     <div className="app">
@@ -283,7 +331,7 @@ export const Editor: React.FC<{ id: string; home: () => void }> = ({ id, home })
             <span className="tc">{fmt(time)} / {fmt(film.shots.length ? duration : 0)}</span>
             <span className="muted small">{film.sfx.length || film.bgm.length ? (audioDirty ? "声音有改动 · 播放时更新" : "声音已同步") : ""}</span>
             <span className="grow" />
-            <div className="adders"><button onClick={() => add("shot")}>＋镜头</button><button onClick={() => add("caption")}>＋字幕</button><button onClick={() => add("sfx")}>＋音效</button><button onClick={() => add("bgm")}>＋BGM</button></div>
+            <div className="adders"><button onClick={() => add("shot")}>＋镜头</button><button onClick={() => add("caption")}>＋字幕</button><button onClick={() => add("sfx")}>＋音效</button><button onClick={() => add("bgm")}>＋BGM</button><button className="note-add" onClick={addRangeNote} disabled={!film.shots.length} title="从播放头开始框一段时间，整段修改">＋批注</button></div>
             <button onClick={remove} disabled={!sel}>删除</button>
             <span className="sep" />
             <button onClick={() => setPps(Math.max(12, pps / 1.4))}>－</button><button onClick={() => setPps(Math.min(400, pps * 1.4))}>＋</button>
@@ -292,33 +340,32 @@ export const Editor: React.FC<{ id: string; home: () => void }> = ({ id, home })
         <aside>
           <nav>{TABS.map(([k, n]) => <button key={k} className={tab === k ? "on" : ""} onClick={() => setTab(k)}>{n}</button>)}</nav>
           <div className="panel">
+            {AgentBar()}
             {tab === "inspect" && Inspector()}
 
             {tab === "notes" && (<>
               <h3>批注</h3>
-              <p className="muted small">批注锚定到具体的镜头、字幕或音效。点「交给 Claude」会把待处理的批注写进 <code>films/{id}/tasks.md</code>，Claude 只改这些元素，其他镜头不会动；改完会在这里标记已处理并写回复。</p>
+              <p className="muted small">两种批注：选中一个元素后在下面写，只改这个元素；或者点播放条上的「＋批注」框一段时间，整段修改。点「交给 Claude」后它会在后台直接修改，上方显示进度，改完预览自动更新。</p>
               {NoteBox()}
               <div className="note-list">
                 {!notes.length && <div className="muted">还没有批注。</div>}
                 {[...notes].sort((a, b) => a.t - b.t).map((n) => {
-                  const st = noteStatus(n);
+                  const st = nst(n);
                   return (
                     <div key={n.id} className={"note-row " + st + (sel?.kind === "note" && sel.id === n.id ? " sel" : "")} onClick={() => { setSel({ kind: "note", id: n.id }); seek(n.t); }}>
-                      <div className="note-h"><b>{st === "done" ? "✓" : st === "queued" ? "⧗" : "✎"}</b> <span className="tcs">{fmt(n.t)}</span> <span className="muted small">{n.target ? `${({ shot: "镜头", caption: "字幕", sfx: "音效", bgm: "BGM" } as any)[n.target.kind]} ${n.target.id}` : ""}</span></div>
-                      <div>{n.text}</div>
+                      <div className="note-h"><b>{st === "done" ? "✓" : st === "queued" ? "⧗" : "✎"}</b> <span className="tcs">{fmt(n.t)}{n.t1 != null ? "–" + fmt(n.t1) : ""}</span> <span className="muted small">{n.target?.kind === "range" ? "段落" : n.target ? `${({ shot: "镜头", caption: "字幕", sfx: "音效", bgm: "BGM" } as any)[n.target.kind]} ${n.target.id}` : ""}</span></div>
+                      <div>{n.text || <span className="muted">（还没写要怎么改）</span>}</div>
                       {n.reply && <div className="muted small">↳ {n.reply}</div>}
                     </div>
                   );
                 })}
               </div>
-              <button className="primary wide" disabled={!openN} onClick={() => writeMd("tasks")}>交给 Claude（{openN} 条待处理）</button>
-              {queuedN > 0 && <p className="muted small">⧗ {queuedN} 条已交给 Claude，正在等它处理。处理完编辑器会自动刷新。</p>}
-              {mdOut?.kind === "tasks" && <pre className="brief">{mdOut.md}</pre>}
+              <button className="primary wide" disabled={!openN || busy} onClick={() => runAgent("tasks")}>{busy ? "Claude 正在修改…" : `交给 Claude（${openN} 条待处理）`}</button>
             </>)}
 
             {tab === "brief" && (<>
               <h3>制作单</h3>
-              <p className="muted small">整片需求。第一次制作或大改时用：点「生成制作单」写进 <code>films/{id}/brief.md</code>，在 Claude Code 里说「按制作单做 {id}」。只改局部时用「批注」。</p>
+              <p className="muted small">整片需求。第一次制作或大改时用：填好后点「交给 Claude 制作」，它会在后台按这份需求做整片。只改局部时用「批注」。</p>
               {txt("主题 / 讲什么", b.topic, (s) => setBrief("topic", s), true, "这支片要讲清楚什么？观众看完记住哪一句？")}
               <div className="row">{num("目标时长（秒）", b.duration, (n) => setBrief("duration", n), 1, 1)}<label className="f"><span>节奏</span><select value={b.pace || "medium"} onChange={(e) => setBrief("pace", e.target.value)}><option value="slow">舒缓</option><option value="medium">适中</option><option value="fast">快节奏</option></select></label></div>
               <div className="row">
@@ -338,15 +385,18 @@ export const Editor: React.FC<{ id: string; home: () => void }> = ({ id, home })
                 <label className="f"><span>音效</span><select value={b.sfx || "synth"} onChange={(e) => setBrief("sfx", e.target.value)}><option value="synth">代码合成，卡点</option><option value="file">我提供文件</option><option value="none">无</option></select></label>
               </div>
               {txt("补充要求", b.extra, (s) => setBrief("extra", s), true, "参考片、一定要有的镜头、不要出现的东西…")}
-              <div className="muted small">风格：{(film.styles || []).join("、") || "未选"} · Skill：{(film.skills || []).join("、") || "未选"}（在「风格 / Skill」页改）· 镜头：{film.shots.length} 个，{todoShots} 个待制作</div>
-              <button className="primary wide" onClick={() => writeMd("brief")}>生成制作单</button>
-              {mdOut?.kind === "brief" && <pre className="brief">{mdOut.md}</pre>}
+              <div className="muted small">风格：{(film.styles || []).join("、") || "未选"} · Skill：{(film.skills || []).join("、") || "未选"}（在「风格」「Skill」页改）· 镜头：{film.shots.length} 个，{todoShots} 个待制作</div>
+              <button className="primary wide" disabled={busy} onClick={() => runAgent("brief")}>{busy ? "Claude 正在制作…" : "交给 Claude 制作"}</button>
             </>)}
 
             {tab === "style" && (<>
               <h3>风格</h3>
+              <p className="muted small">这支片用的风格，可多选，先选的优先。</p>
               <StylePicker value={film.styles || []} onChange={(v) => change((f) => { f.styles = v; })} />
-              <h3 style={{ marginTop: 20 }}>Skill</h3>
+            </>)}
+            {tab === "skill" && (<>
+              <h3>Skill</h3>
+              <p className="muted small">Claude 做这支片时会调用的 skill。</p>
               <SkillPicker value={film.skills || []} onChange={(v) => change((f) => { f.skills = v; })} />
             </>)}
 

@@ -19,5 +19,5 @@ export const SFX_KINDS: [string, string][] = [["boom", "低频重击"], ["slam",
 export const MOODS: [string, string][] = [["pulse", "律动（八分音型）"], ["resolve", "收束（长和弦）"], ["drone", "铺底（低音长持续）"]];
 export const label = (pairs: [string, string][], v: string) => pairs.find((p) => p[0] === v)?.[1] || v;
 
-export type Note = { id: string; t: number; text: string; target?: { kind: "shot" | "caption" | "sfx" | "bgm"; id: string }; scope?: string; status?: "open" | "queued" | "done"; reply?: string; createdAt?: string; done?: boolean };
+export type Note = { id: string; t: number; t1?: number; text: string; target?: { kind: "shot" | "caption" | "sfx" | "bgm" | "range"; id?: string }; scope?: string; status?: "open" | "queued" | "done"; reply?: string; createdAt?: string; done?: boolean };
 export const noteStatus = (n: Note) => n.status || (n.done ? "done" : "open");

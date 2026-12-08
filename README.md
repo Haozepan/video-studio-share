@@ -6,7 +6,8 @@
 - **分轨时间线**：画面、字幕、音效、BGM、批注各占一轨，可以拖动、改长度、改文字。
 - **只重渲改过的镜头**：每个镜头单独缓存，导出时没改的镜头直接复用，最后无损拼接成片。
 - **声音分轨**：BGM 和音效用代码合成（numpy），分开出轨，可单独调整。
-- **选风格、选 skill**（可选）：接入你自己的风格提示词库和 Claude Code skill，在界面里勾选后，生成一份「制作单」交给 Claude 去做。
+- **交给 Claude**：写批注或填制作单，点「交给 Claude」，编辑器在后台调用本机的 Claude Code 直接修改，显示进度，改完预览自动更新。
+- **选风格、选 skill**（可选）：接入你自己的风格提示词库和 Claude Code skill。
 
 ## 安装
 
@@ -15,6 +16,7 @@
 - [Node.js](https://nodejs.org/) 18 或更新
 - Python 3，装上 numpy 和 scipy：`pip install numpy scipy`
 - [ffmpeg](https://ffmpeg.org/download.html)，并加到 PATH
+- 想用「交给 Claude」的话：[Claude Code](https://docs.claude.com/en/docs/claude-code)，并在终端里运行一次 `claude` 登录
 
 然后：
 
@@ -68,8 +70,14 @@ node studio/launch.mjs --stop
 | `skillsDir` | Claude Code 的 skill 目录 | `~/.claude/skills` |
 | `concurrency` | 渲染并发数 | 4 |
 | `port` | 端口 | 4310 |
+| `claude.command` | Claude Code 命令或完整路径 | `claude` |
+| `claude.model` | 交给 Claude 时用的模型，留空用默认 | 空 |
+| `claude.permissionMode` | Claude 的权限模式 | `acceptEdits` |
+| `claude.maxBudgetUsd` | 单次任务花费上限（美元），0 为不限 | 0 |
 
-也可以用环境变量覆盖：`VIDEO_STUDIO_PYTHON`、`VIDEO_STUDIO_STYLES`、`VIDEO_STUDIO_SKILLS`。
+也可以用环境变量覆盖：`VIDEO_STUDIO_PYTHON`、`VIDEO_STUDIO_STYLES`、`VIDEO_STUDIO_SKILLS`、`VIDEO_STUDIO_CLAUDE`。
+
+「交给 Claude」时，Claude 只被允许读写文件、运行本工程的 `node studio/*` 脚本和 `npx tsc`。
 
 **风格库**：一个目录，里面有 `风格提示词/<分类>/<编号>_<名称>.md`，同名 `.jpg` 作为静帧（可以没有）。每个 `.md` 的开头写几行元数据：
 
@@ -95,7 +103,7 @@ node studio/launch.mjs --stop
 - **风格预选 / Skill 预选**：选好后显示在主页上，之后新建的草稿都会带上。每支草稿也能在编辑器里单独改。
 - **本地草稿**：所有片子，带缩略图、修改时间、大小、时长。可以搜索、排序、重命名、复制、删除（删除会移到 `.trash/`）。
 
-**编辑器**右侧有五个面板：检查器、批注、制作单、风格 / Skill、导出。
+**编辑器**右侧有六个面板：检查器、批注、制作单、风格、Skill、导出。
 
 | 想做什么 | 怎么做 |
 |---|---|
@@ -103,11 +111,13 @@ node studio/launch.mjs --stop
 | 加一个镜头 | 点「＋镜头」，会出现一个空白镜头和描述框，写下这个镜头要什么。字幕、音效、BGM 也一样，新加的都是空白 |
 | 改已做好的镜头 | 点画面轨上的镜头块，在检查器里改文字、数字和时长，预览马上更新 |
 | 改字幕、音效、BGM | 拖动改时间，拖右边缘改长度，在检查器里改文字、音色、音量 |
-| 局部修改 | 选中一个元素，在检查器底部写批注（可以限定只改画面、声音或文字），到「批注」页点「交给 Claude」，在 Claude Code 里说「处理批注 \<id\>」。Claude 只改批注锚定的元素，改完批注会变成 ✓ 并附一句回复，不满意可以重新打开 |
-| 整片制作 | 在「制作单」页填主题、时长、比例、分辨率、帧率、受众、平台、语言、节奏、旁白、字幕、BGM、音效和补充要求，点「生成制作单」，在 Claude Code 里说「按制作单做 \<id\>」 |
+| 改某个元素 | 选中它，在检查器底部写批注（可以限定只改画面、声音或文字），点「交给 Claude」 |
+| 改某几秒 | 把播放头移到那里，点播放条上的「＋批注」，框出一段时间（默认 3 秒，可在批注轨上拖动、拉长），写上要怎么改，点「交给 Claude」。这一段里的画面、字幕、声音都可以改，段外不动 |
+| 看 Claude 改到哪了 | 右侧面板顶部有进度条：当前步骤、完成了几条批注、用时。改完批注变成 ✓ 并附一句回复，不满意可以重新打开 |
+| 整片制作 | 在「制作单」页填主题、时长、比例、分辨率、帧率、受众、平台、语言、节奏、旁白、字幕、BGM、音效和补充要求，点「交给 Claude 制作」 |
 | 导出 | 「导出」页。带 ● 的镜头会重渲，✓ 的直接复用，✎（待制作）的导出成描述卡片 |
 
-Claude 改了 `film.json` 之后，编辑器会自动重新载入。
+也可以不点按钮，自己在 Claude Code 里说「处理批注 \<id\>」或「按制作单做 \<id\>」。Claude 改了 `film.json` 之后，编辑器会自动重新载入。
 
 也可以不开编辑器，用命令行导出：
 
@@ -123,7 +133,7 @@ node studio/cli-export.mjs sample
 films/<id>/film.json     一支片的全部数据：需求、镜头、字幕、音效、BGM、批注、风格、skill
 films/<id>/scenes/       这支片自己的场景代码，一个场景一个文件
 films/<id>/brief.md      制作单（编辑器生成，给 Claude 读）
-films/<id>/tasks.md      修改单（批注交给 Claude 时生成）
+films/<id>/tasks.md      修改单（交给 Claude 时生成，界面里不显示）
 src/registry.ts          场景注册表，自动生成（node studio/registry.mjs）
 src/Film.tsx             把镜头、字幕、音频拼成一支片（公共）
 src/lib/                 公共动画工具
@@ -160,6 +170,7 @@ out/<id>/latest.mp4      最近一次导出的成片
 - 音色和 BGM 情绪是 `studio/audio.py` 里预设的几种。要新音色，得改这个文件。
 - 拖动镜头的时长时，后面的镜头会整体顺延，字幕、音效和 BGM 不会跟着移动，需要手动调整。
 - 复杂镜头在实时预览里可能掉帧，导出的帧不受影响。
+- 「交给 Claude」一次处理所有待处理批注，同一时间只跑一个任务；处理期间编辑器暂停编辑。每次会消耗 Claude 用量（实测一条批注约 1–2 分钟）。
 - 风格库只读，编辑器从不写入。
 - 独立窗口需要装有 Edge 或 Chrome（Windows、macOS、Linux 都找），找不到就用默认浏览器打开。桌面快捷方式脚本只支持 Windows。我只在 Windows 上测过。
 

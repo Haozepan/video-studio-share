@@ -29,7 +29,7 @@ export const Timeline: React.FC<{
   const drag = (e: React.PointerEvent, kind: string, id: string, mode: "move" | "resize") => {
     e.stopPropagation(); e.preventDefault(); onSelect({ kind: kind as any, id });
     const x0 = e.clientX, key = `${kind}:${id}:${mode}:${Date.now()}`;
-    const item = listOf(film, kind).find((x: any) => x.id === id), t0 = item.t ?? 0, d0 = item.dur ?? 0;
+    const item = listOf(film, kind).find((x: any) => x.id === id), t0 = item.t ?? 0, d0 = item.t1 != null ? item.t1 - t0 : item.dur ?? 0;
     let moved = false;
     const move = (ev: PointerEvent) => {
       const dt = (ev.clientX - x0) / pps;
@@ -37,7 +37,10 @@ export const Timeline: React.FC<{
       moved = true;
       onChange((f) => {
         const it = listOf(f, kind).find((x: any) => x.id === id);
-        if (mode === "move") it.t = Math.max(0, snap(t0 + dt));
+        if (it.t1 != null) { // 段落批注：拖动整体移动，拖右边缘改结束时间
+          if (mode === "move") { it.t = Math.max(0, snap(t0 + dt)); it.t1 = +(it.t + d0).toFixed(3); }
+          else it.t1 = Math.max(it.t + 0.1, snap(t0 + d0 + dt));
+        } else if (mode === "move") it.t = Math.max(0, snap(t0 + dt));
         else it.dur = Math.max(1 / f.fps, snap(d0 + dt));
       }, key);
     };
@@ -70,22 +73,23 @@ export const Timeline: React.FC<{
             <div className="lane">
               {tr.kind === "bgm" && <Wave peaks={wave?.bgm} color={tr.color} />}
               {tr.kind === "sfx" && <Wave peaks={wave?.sfx} color={tr.color} />}
-              {!items.length && <span className="lane-empty">{({ shot: "点「＋镜头」描述第一个镜头", caption: "＋字幕", sfx: "＋音效", bgm: "＋BGM", note: "选中一个元素后点「＋批注」" } as any)[tr.kind]}</span>}
+              {!items.length && <span className="lane-empty">{({ shot: "点「＋镜头」描述第一个镜头", caption: "＋字幕", sfx: "＋音效", bgm: "＋BGM", note: "选中元素后在检查器里写批注，或点「＋批注」框一段时间" } as any)[tr.kind]}</span>}
               {items.map((it: any) => {
                 const isSel = sel?.kind === tr.kind && sel.id === it.id;
-                const dur = tr.kind === "sfx" ? 0.3 : tr.kind === "note" ? 0.14 : it.dur;
+                const range = tr.kind === "note" && it.t1 != null;
+                const dur = tr.kind === "sfx" ? 0.3 : range ? it.t1 - it.t : tr.kind === "note" ? 0.14 : it.dur;
                 const todo = tr.kind === "shot" && !it.scene;
                 const st = tr.kind === "note" ? noteStatus(it) : "";
                 const lbl = tr.kind === "shot" ? (it.desc || "（未描述）") : tr.kind === "caption" ? it.text : tr.kind === "sfx" ? label(SFX_KINDS, it.kind) : tr.kind === "bgm" ? label(MOODS, it.mood) : (st === "done" ? "✓ " : st === "queued" ? "⧗ " : "✎ ") + it.text;
-                const canMove = tr.kind !== "shot", canResize = tr.kind === "shot" || tr.kind === "caption" || tr.kind === "bgm";
+                const canMove = tr.kind !== "shot", canResize = tr.kind === "shot" || tr.kind === "caption" || tr.kind === "bgm" || range;
                 return (
-                  <div key={it.id} className={"blk " + tr.kind + (isSel ? " sel" : "") + (todo ? " todo" : "") + (st ? " " + st : "")}
+                  <div key={it.id} className={"blk " + tr.kind + (range ? " range" : "") + (isSel ? " sel" : "") + (todo ? " todo" : "") + (st ? " " + st : "")}
                     style={{ left: it.t * pps, width: Math.max(tr.kind === "note" ? 14 : 8, dur * pps), background: todo ? "transparent" : tr.color, borderColor: todo ? tr.color : undefined }}
                     title={lbl}
                     onPointerDown={(e) => canMove ? drag(e, tr.kind, it.id, "move") : (e.stopPropagation(), onSelect({ kind: tr.kind as any, id: it.id }))}>
                     {tr.kind === "shot" && <i className={todo ? "c todo" : cached[it.id] ? "c ok" : "c dirty"}>{todo ? "✎" : cached[it.id] ? "✓" : "●"}</i>}
                     {tr.kind === "shot" && <b className="sid">{it.id}</b>}
-                    {tr.kind !== "note" && <span>{lbl}</span>}
+                    {(tr.kind !== "note" || range) && <span>{lbl}</span>}
                     {canResize && <b className="h" onPointerDown={(e) => drag(e, tr.kind, it.id, "resize")} />}
                   </div>
                 );
@@ -94,10 +98,16 @@ export const Timeline: React.FC<{
           </div>
         );
       })}
+      {/* 选中的段落批注：整列高亮这段时间 */}
+      {sel?.kind === "note" && (() => {
+        const n = (film.notes || []).find((x: any) => x.id === sel.id);
+        if (!n || n.t1 == null) return null;
+        return <div className="range-band" style={{ left: LABEL + n.t * pps, width: (n.t1 - n.t) * pps }} />;
+      })()}
       {/* 选中的批注：画一条竖线连到它锚定的元素 */}
       {sel?.kind === "note" && (() => {
         const n = (film.notes || []).find((x: any) => x.id === sel.id);
-        if (!n?.target) return null;
+        if (!n?.target || n.target.kind === "range") return null;
         const t = posOf(n.target.kind, n.target.id);
         if (t == null) return null;
         return <div className="anchor-line" style={{ left: LABEL + Math.max(t, 0) * pps + 4 }} />;

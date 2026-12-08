@@ -3,5 +3,12 @@
   "python": "C:/path/to/python.exe",
   "styleLibrary": "D:/path/to/style-library",
   "skillsDir": "~/.claude/skills",
-  "concurrency": 6
+  "concurrency": 6,
+  "claude": {
+    "command": "claude",
+    "model": "",
+    "permissionMode": "acceptEdits",
+    "maxBudgetUsd": 0,
+    "_说明": "交给 Claude 时调用的命令；model 留空用默认模型；maxBudgetUsd 为 0 表示不限"
+  }
 }

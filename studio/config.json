@@ -3,5 +3,11 @@
   "python": "python",
   "styleLibrary": "",
   "skillsDir": "~/.claude/skills",
-  "concurrency": 4
+  "concurrency": 4,
+  "claude": {
+    "command": "claude",
+    "model": "",
+    "permissionMode": "acceptEdits",
+    "maxBudgetUsd": 0
+  }
 }
