@@ -50,13 +50,14 @@ export function promptFor(id, kind) {
  * 启动一次 Claude 任务。job 由调用方持有，这里只往里写状态。
  * cfg.claude = { command, model, permissionMode, maxBudgetUsd }
  */
-export function runClaude(root, id, kind, cfg, job) {
-  const c = cfg.claude || {};
+export function runClaude(root, id, kind, cfg, job, opts = {}) {
+  const c = { ...(cfg.claude || {}), ...Object.fromEntries(Object.entries(opts).filter(([, v]) => v)) };
   const args = ["-p", "--output-format", "stream-json", "--verbose",
     "--permission-mode", c.permissionMode || "acceptEdits",
     "--allowedTools", "Read", "Edit", "Write", "Glob", "Grep", "Skill",
     "Bash(node studio/*)", "Bash(node studio/*:*)", "Bash(npx tsc*)", "Bash(npx tsc:*)"];
   if (c.model) args.push("--model", c.model);
+  if (c.effort) args.push("--effort", c.effort);
   if (c.maxBudgetUsd) args.push("--max-budget-usd", String(c.maxBudgetUsd));
   if (cfg.styleLibrary) args.push("--add-dir", cfg.styleLibrary);
 

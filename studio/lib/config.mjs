@@ -23,7 +23,7 @@ export function loadConfig() {
     ...(process.env.VIDEO_STUDIO_SKILLS ? { skillsDir: process.env.VIDEO_STUDIO_SKILLS } : {}),
   };
   const c = { port: 4310, python: "python", styleLibrary: "", skillsDir: "~/.claude/skills", concurrency: 4, ...base, ...local, ...env };
-  c.claude = { command: "claude", model: "", permissionMode: "acceptEdits", maxBudgetUsd: 0, ...(base.claude || {}), ...(local.claude || {}) };
+  c.claude = { command: "claude", model: "", effort: "", permissionMode: "acceptEdits", maxBudgetUsd: 0, ...(base.claude || {}), ...(local.claude || {}) };
   if (process.env.VIDEO_STUDIO_CLAUDE) c.claude.command = process.env.VIDEO_STUDIO_CLAUDE;
   for (const k of ["python", "styleLibrary", "skillsDir"]) {
     const v = expand(c[k]);

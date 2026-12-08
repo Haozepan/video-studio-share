@@ -6,7 +6,7 @@
 - **分轨时间线**：画面、字幕、音效、BGM、批注各占一轨，可以拖动、改长度、改文字。
 - **只重渲改过的镜头**：每个镜头单独缓存，导出时没改的镜头直接复用，最后无损拼接成片。
 - **声音分轨**：BGM 和音效用代码合成（numpy），分开出轨，可单独调整。
-- **交给 Claude**：写批注或填制作单，点「交给 Claude」，编辑器在后台调用本机的 Claude Code 直接修改，显示进度，改完预览自动更新。
+- **交给 Claude**：写批注或填制作单，点「交给 Claude」。可以交给你正在对话的 Claude Desktop（用它当前的模型，你在对话里看着它做），也可以交给后台的 Claude Code（可选模型和强度）。编辑器显示进度，预览实时更新。
 - **选风格、选 skill**（可选）：接入你自己的风格提示词库和 Claude Code skill。
 
 ## 安装
@@ -71,7 +71,8 @@ node studio/launch.mjs --stop
 | `concurrency` | 渲染并发数 | 4 |
 | `port` | 端口 | 4310 |
 | `claude.command` | Claude Code 命令或完整路径 | `claude` |
-| `claude.model` | 交给 Claude 时用的模型，留空用默认 | 空 |
+| `claude.model` | 后台 Claude Code 的默认模型（界面里选的优先），留空用 Claude Code 自己的默认 | 空 |
+| `claude.effort` | 后台 Claude Code 的默认强度：low / medium / high / xhigh / max | 空 |
 | `claude.permissionMode` | Claude 的权限模式 | `acceptEdits` |
 | `claude.maxBudgetUsd` | 单次任务花费上限（美元），0 为不限 | 0 |
 
@@ -113,6 +114,8 @@ node studio/launch.mjs --stop
 | 改字幕、音效、BGM | 拖动改时间，拖右边缘改长度，在检查器里改文字、音色、音量 |
 | 改某个元素 | 选中它，在检查器底部写批注（可以限定只改画面、声音或文字），点「交给 Claude」 |
 | 改某几秒 | 把播放头移到那里，点播放条上的「＋批注」，框出一段时间（默认 3 秒，可在批注轨上拖动、拉长），写上要怎么改，点「交给 Claude」。这一段里的画面、字幕、声音都可以改，段外不动 |
+| 让 Claude Desktop 来改 | 把配套 skill 装好（见上），在 Claude Desktop 的对话里说「连接 Video Studio」。批注页、制作单页的「谁来改」选 Claude Desktop，绿点亮了就是连上了。之后点「交给 Claude」，对话里的 Claude 会接手，用它当前的模型；做完它会自动继续等下一个任务 |
+| 让后台 Claude Code 来改 | 「谁来改」选后台 Claude Code，选模型（Opus / Sonnet / Haiku）和强度（低到最高）。不需要开着对话 |
 | 看 Claude 改到哪了 | 预览实时显示它改出来的画面；右侧面板顶部有进度条：当前步骤、完成了几条批注、用时。改完批注变成 ✓ 并附一句回复，不满意可以重新打开 |
 | 整片制作 | 在「制作单」页填主题、时长、比例、分辨率、帧率、受众、平台、语言、节奏、旁白、字幕、BGM、音效和补充要求，点「交给 Claude 制作」 |
 | 导出 | 「导出」页。带 ● 的镜头会重渲，✓ 的直接复用，✎（待制作）的导出成描述卡片 |
@@ -171,6 +174,7 @@ out/<id>/latest.mp4      最近一次导出的成片
 - 拖动镜头的时长时，后面的镜头会整体顺延，字幕、音效和 BGM 不会跟着移动，需要手动调整。
 - 复杂镜头在实时预览里可能掉帧，导出的帧不受影响。
 - 「交给 Claude」一次处理所有待处理批注，同一时间只跑一个任务；处理期间编辑器暂停编辑。每次会消耗 Claude 用量（实测一条批注约 1–2 分钟）。
+- Claude Desktop 模式靠对话里的 Claude 在后台运行 `node studio/desktop.mjs wait` 来接活：对话关掉或 Claude 停下来，就接不到了，任务会一直排队，直到你再说一次「连接 Video Studio」。
 - 风格库只读，编辑器从不写入。
 - 独立窗口需要装有 Edge 或 Chrome（Windows、macOS、Linux 都找），找不到就用默认浏览器打开。桌面快捷方式脚本只支持 Windows。我只在 Windows 上测过。
 

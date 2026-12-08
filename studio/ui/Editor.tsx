@@ -33,6 +33,8 @@ export const Editor: React.FC<{ id: string; home: () => void }> = ({ id, home })
   const [audio, setAudio] = useState(""), [audioDirty, setAudioDirty] = useState(true), [wave, setWave] = useState<any>({});
   const [msg, setMsg] = useState(""), [job, setJob] = useState<any>(null), [saved, setSaved] = useState(true);
   const [agent, setAgent] = useState<any>(null);
+  const [worker, setWorkerS] = useState<{ via: string; model: string; effort: string }>({ via: "desktop", model: "", effort: "" });
+  const [desk, setDesk] = useState(false);
   const [liveV, setLiveV] = useState(0), [liveErr, setLiveErr] = useState<string | null>(null);
   const [noteDraft, setNoteDraft] = useState(""), [noteScope, setNoteScope] = useState("any");
   const player = useRef<PlayerRef>(null);
@@ -125,7 +127,10 @@ export const Editor: React.FC<{ id: string; home: () => void }> = ({ id, home })
 
   // Claude 任务进度（处理批注 / 按制作单做）。打开编辑器时也查一次，接上正在跑的任务
   useEffect(() => {
-    api("/api/claude").then((r) => { if (r.agent && r.agent.film === id) setAgent(r.agent); }).catch(() => {});
+    api("/api/claude").then((r) => { if (r.agent && r.agent.film === id) setAgent(r.agent); setDesk(!!r.desktop?.online); }).catch(() => {});
+    api("/api/prefs").then((p) => p.worker && setWorkerS({ via: "desktop", model: "", effort: "", ...p.worker })).catch(() => {});
+    const iv = setInterval(() => api("/api/desktop").then((d) => setDesk(!!d.online)).catch(() => {}), 3000);
+    return () => clearInterval(iv);
   }, [id]);
   useEffect(() => {
     if (!agent || (agent.status !== "running" && agent.status !== "building")) return;
@@ -202,7 +207,7 @@ export const Editor: React.FC<{ id: string; home: () => void }> = ({ id, home })
   const runAgent = async (kind: "brief" | "tasks") => {
     try {
       clearTimeout(saveT.current);
-      const a = await api(`/api/claude/${id}`, { kind, film: filmRef.current });
+      const a = await api(`/api/claude/${id}`, { kind, film: filmRef.current, via: worker.via, model: worker.model, effort: worker.effort });
       setAgent(a); setSaved(true);
       const f = await api(`/api/film/${id}`); setFilm(f);
     } catch (e: any) { say("⚠ " + e.message); }
@@ -294,11 +299,32 @@ export const Editor: React.FC<{ id: string; home: () => void }> = ({ id, home })
     </>);
   };
 
+  const setWorker = (w: any) => { const n = { ...worker, ...w }; setWorkerS(n); api("/api/prefs", { worker: n }).catch(() => {}); };
+  // 谁来改：Claude Desktop（你正在对话的那个，用它当前的模型）或后台 Claude Code（可选模型、强度）
+  const WorkerPicker = () => (
+    <div className="worker">
+      <div className="seg">
+        <button className={worker.via === "desktop" ? "on" : ""} onClick={() => setWorker({ via: "desktop" })}>Claude Desktop<i className={"dot " + (desk ? "on" : "")} title={desk ? "已连接，正在等任务" : "未连接"} /></button>
+        <button className={worker.via === "background" ? "on" : ""} onClick={() => setWorker({ via: "background" })}>后台 Claude Code</button>
+      </div>
+      {worker.via === "desktop" ? (
+        <div className="muted small">{desk
+          ? "已连接：点「交给 Claude」后，你在 Desktop 里正在对话的 Claude 会接手，用它当前的模型和强度，你能在对话里看着它做。"
+          : <>未连接。在 Claude Desktop 的对话里说一句<b className="cmd" onClick={() => navigator.clipboard?.writeText("连接 Video Studio")}>「连接 Video Studio」</b>（点击复制），它会开始等编辑器派活。也可以先点「交给 Claude」，任务会排队等它来接。</>}</div>
+      ) : (
+        <div className="row">
+          <label className="f"><span>模型</span><select value={worker.model} onChange={(e) => setWorker({ model: e.target.value })}><option value="">默认</option><option value="opus">Opus（最强）</option><option value="sonnet">Sonnet（快、省）</option><option value="haiku">Haiku（最快）</option></select></label>
+          <label className="f"><span>强度</span><select value={worker.effort} onChange={(e) => setWorker({ effort: e.target.value })}><option value="">默认</option><option value="low">低</option><option value="medium">中</option><option value="high">高</option><option value="xhigh">很高</option><option value="max">最高</option></select></label>
+        </div>
+      )}
+    </div>
+  );
+
   // Claude 进度条：右侧面板顶部常驻，任何页都能看到
   const AgentBar = () => !agent || agent.film !== id ? null : (
     <div className={"agentbar " + agent.status}>
       <div className="agent-h">
-        <b>{agent.kind === "brief" ? "Claude 按制作单制作" : "Claude 局部修改"}</b>
+        <b>{agent.via === "desktop" ? "Claude Desktop · " : ""}{agent.kind === "brief" ? "按制作单制作" : "局部修改"}</b>
         <span className="muted small">{agent.status === "running" || agent.status === "building" ? `${agent.total ? `批注 ${agent.done}/${agent.total} · ` : ""}${agent.steps || 0} 步 · ${Math.round((Date.now() - (agent.startedAt || Date.now())) / 1000)} 秒` : agent.status === "done" ? `完成${agent.total ? ` · 批注 ${agent.done}/${agent.total}` : ""}${agent.cost ? ` · $${agent.cost.toFixed(2)}` : ""}` : agent.status === "cancelled" ? "已取消" : "失败"}</span>
         <span className="grow" />
         {agent.status === "running" ? <button onClick={() => api("/api/claude/cancel", {})}>取消</button> : agent.status === "building" ? null : <button className="ghost" onClick={() => setAgent(null)}>✕</button>}
@@ -370,7 +396,7 @@ export const Editor: React.FC<{ id: string; home: () => void }> = ({ id, home })
 
             {tab === "notes" && (<>
               <h3>批注</h3>
-              <p className="muted small">两种批注：选中一个元素后在下面写，只改这个元素；或者点播放条上的「＋批注」框一段时间，整段修改。点「交给 Claude」后它会在后台直接修改，上方显示进度，改完预览自动更新。</p>
+              <p className="muted small">两种批注：选中一个元素后在下面写，只改这个元素；或者点播放条上的「＋批注」框一段时间，整段修改。点「交给 Claude」后，由下面选的 Claude 直接修改，上方显示进度，预览实时更新。</p>
               {NoteBox()}
               <div className="note-list">
                 {!notes.length && <div className="muted">还没有批注。</div>}
@@ -385,12 +411,13 @@ export const Editor: React.FC<{ id: string; home: () => void }> = ({ id, home })
                   );
                 })}
               </div>
+              {WorkerPicker()}
               <button className="primary wide" disabled={!openN || busy} onClick={() => runAgent("tasks")}>{busy ? "Claude 正在修改…" : `交给 Claude（${openN} 条待处理）`}</button>
             </>)}
 
             {tab === "brief" && (<>
               <h3>制作单</h3>
-              <p className="muted small">整片需求。第一次制作或大改时用：填好后点「交给 Claude 制作」，它会在后台按这份需求做整片。只改局部时用「批注」。</p>
+              <p className="muted small">整片需求。第一次制作或大改时用：填好后点「交给 Claude 制作」，由下面选的 Claude 按这份需求做整片。只改局部时用「批注」。</p>
               {txt("主题 / 讲什么", b.topic, (s) => setBrief("topic", s), true, "这支片要讲清楚什么？观众看完记住哪一句？")}
               <div className="row">{num("目标时长（秒）", b.duration, (n) => setBrief("duration", n), 1, 1)}<label className="f"><span>节奏</span><select value={b.pace || "medium"} onChange={(e) => setBrief("pace", e.target.value)}><option value="slow">舒缓</option><option value="medium">适中</option><option value="fast">快节奏</option></select></label></div>
               <div className="row">
@@ -411,6 +438,7 @@ export const Editor: React.FC<{ id: string; home: () => void }> = ({ id, home })
               </div>
               {txt("补充要求", b.extra, (s) => setBrief("extra", s), true, "参考片、一定要有的镜头、不要出现的东西…")}
               <div className="muted small">风格：{(film.styles || []).join("、") || "未选"} · Skill：{(film.skills || []).join("、") || "未选"}（在「风格」「Skill」页改）· 镜头：{film.shots.length} 个，{todoShots} 个待制作</div>
+              {WorkerPicker()}
               <button className="primary wide" disabled={busy} onClick={() => runAgent("brief")}>{busy ? "Claude 正在制作…" : "交给 Claude 制作"}</button>
             </>)}
 

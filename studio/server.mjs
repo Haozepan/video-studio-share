@@ -12,6 +12,10 @@
 //   POST /api/brief/<id>             写制作单 brief.md；POST /api/tasks/<id> 写修改单 tasks.md
 //   POST /api/claude/<id> {kind:"tasks"|"brief"}  在后台调用 Claude Code 处理批注 / 按制作单做；GET /api/claude 进度；POST /api/claude/cancel
 //   GET  /api/live/<id>              实时预览：场景代码一变就重新打包这支片的场景（编辑器热替换），并报告 film.json 是否变了
+//   桌面模式（让正在对话的 Claude Desktop 接活）：
+//   GET  /api/desktop/next           desktop.mjs wait 轮询：取走排队的任务（同时报告「有 Claude 在等」）
+//   POST /api/desktop/report         desktop.mjs step/done/fail 报告进度
+//   GET  /api/desktop                编辑器查看：有没有 Claude 在等、最近一次心跳
 //   GET/POST /api/prefs              用户偏好：预选风格、预选 skill（studio/prefs.json，不进 git）
 //   GET  /api/library, /api/skills   风格库与 skill 列表（只读）
 // 只监听 127.0.0.1。
@@ -39,7 +43,7 @@ writeRegistry();
 
 const PREFS = path.join(root, "studio", "prefs.json");
 const readPrefs = () => { try { return JSON.parse(fs.readFileSync(PREFS, "utf8")); } catch { return { styles: [], skills: [] }; } };
-const writePrefs = (p) => fs.writeFileSync(PREFS, JSON.stringify({ styles: p.styles || [], skills: p.skills || [] }, null, 2) + "\n");
+const writePrefs = (p) => { const o = { ...readPrefs(), ...p }; fs.writeFileSync(PREFS, JSON.stringify({ styles: o.styles || [], skills: o.skills || [], worker: o.worker || { via: "desktop", model: "", effort: "" } }, null, 2) + "\n"); };
 
 const MIME = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".wav": "audio/wav", ".mp4": "video/mp4", ".jpg": "image/jpeg", ".png": "image/png", ".svg": "image/svg+xml", ".ico": "image/x-icon", ".woff2": "font/woff2", ".woff": "font/woff", ".map": "application/json" };
 const send = (res, code, data) => { res.writeHead(code, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" }); res.end(JSON.stringify(data)); };
@@ -65,7 +69,10 @@ function newId(title) {
 
 let job = null;
 let agent = null;
-const publicAgent = (a) => a && { id: a.id, film: a.film, kind: a.kind, status: a.status, phase: a.phase, progress: a.p, done: a.done, total: a.total, steps: a.steps, startedAt: a.startedAt, log: a.lines.slice(-30), error: a.error, summary: a.summary, cost: a.cost };
+// 桌面模式：任务排队，等 desktop.mjs wait 来取
+let desktopQueue = null, desktopSeen = 0;
+const desktopOnline = () => Date.now() - desktopSeen < 4000;
+const publicAgent = (a) => a && { via: a.via, id: a.id, film: a.film, kind: a.kind, status: a.status, phase: a.phase, progress: a.p, done: a.done, total: a.total, steps: a.steps, startedAt: a.startedAt, log: a.lines.slice(-30), error: a.error, summary: a.summary, cost: a.cost };
 const publicJob = (j) => j && { id: j.id, film: j.film, status: j.status, phase: j.phase, progress: j.p, log: j.lines.slice(-40), result: j.result, error: j.error };
 
 const server = http.createServer(async (req, res) => {
@@ -155,12 +162,48 @@ const server = http.createServer(async (req, res) => {
         if (!n) return send(res, 400, { error: "没有待处理的批注" });
         writeFilm(id, film); writeTasks(id, film);
       } else writeBrief(id, film, cfg);
-      agent = { id: Date.now().toString(36), film: id, kind, status: "running", phase: "启动 Claude…", p: 0.02, lines: [], error: null, cancelled: false };
-      runClaude(root, id, kind, cfg, agent).then(() => { writeRegistry(); if (agent.status === "building") { agent.status = "done"; agent.phase = "完成"; agent.p = 1; } });
+      const targets = kind === "tasks" ? (readFilm(id).notes || []).filter((x) => x.status === "queued").map((x) => x.id) : [];
+      if (b.via === "desktop") {
+        agent = { id: Date.now().toString(36), film: id, kind, via: "desktop", status: "running", phase: desktopOnline() ? "已交给 Claude Desktop，等它开始…" : "等 Claude Desktop 来接（在对话里让它运行 node studio/desktop.mjs wait）", p: 0.02, lines: [], error: null, cancelled: false, total: targets.length, done: 0, steps: 0, startedAt: Date.now(), targets };
+        desktopQueue = { id: agent.id, film: id, kind, total: targets.length, targets, note: b.note || "" };
+        const a = agent;
+        a.watch = setInterval(() => {
+          if (a.status !== "running") return clearInterval(a.watch);
+          try { const f = readFilm(id); const d = (f.notes || []).filter((x) => targets.includes(x.id) && x.status === "done").length; if (d !== a.done) { a.done = d; a.p = Math.min(0.97, 0.08 + 0.85 * (d / Math.max(1, a.total)) + 0.07 * (1 - Math.exp(-a.steps / 14))); } } catch {}
+        }, 1500);
+        return send(res, 202, publicAgent(agent));
+      }
+      agent = { id: Date.now().toString(36), film: id, kind, via: "background", status: "running", phase: "启动 Claude…", p: 0.02, lines: [], error: null, cancelled: false };
+      runClaude(root, id, kind, cfg, agent, { model: b.model, effort: b.effort }).then(() => { writeRegistry(); if (agent.status === "building") { agent.status = "done"; agent.phase = "完成"; agent.p = 1; } });
       return send(res, 202, publicAgent(agent));
     }
-    if (p === "/api/claude") return send(res, 200, { agent: publicAgent(agent) });
+    if (p === "/api/claude") return send(res, 200, { agent: publicAgent(agent), desktop: { online: desktopOnline() }, claude: { model: cfg.claude.model, effort: cfg.claude.effort } });
+    if (p === "/api/desktop") return send(res, 200, { online: desktopOnline(), queued: !!desktopQueue });
+    if (p === "/api/desktop/next") {
+      desktopSeen = Date.now();
+      if (!desktopQueue) return send(res, 200, { task: null });
+      const t = desktopQueue; desktopQueue = null;
+      if (agent && agent.id === t.id) { agent.phase = "Claude Desktop 已接手"; agent.p = 0.05; }
+      return send(res, 200, { task: t });
+    }
+    if (p === "/api/desktop/report" && req.method === "POST") {
+      const r = await body(req);
+      if (!agent || agent.id !== r.id) return send(res, 200, { ok: false, cancelled: true });
+      if (agent.cancelled) return send(res, 200, { ok: false, cancelled: true });
+      if (r.step) { agent.steps++; agent.phase = String(r.step).slice(0, 120); agent.lines.push("· " + agent.phase); agent.p = Math.max(agent.p, Math.min(0.97, agent.total ? 0.08 + 0.85 * (agent.done / agent.total) + 0.07 * (1 - Math.exp(-agent.steps / 14)) : 0.9 * (1 - Math.exp(-agent.steps / 14)))); }
+      if (r.finished) {
+        clearInterval(agent.watch); writeRegistry();
+        if (r.error) { agent.status = "failed"; agent.phase = "失败"; agent.error = String(r.error).slice(0, 300); }
+        else {
+          agent.summary = r.summary || "";
+          try { const f = readFilm(agent.film); let missed = 0; for (const x of f.notes || []) if ((agent.targets || []).includes(x.id) && x.status === "queued") { x.status = "open"; x.reply = x.reply || "Claude 这次没有处理这条，可以再交一次"; missed++; } if (missed) writeFilm(agent.film, f); agent.done = (agent.targets || []).length - missed; } catch {}
+          agent.status = "done"; agent.phase = "完成"; agent.p = 1;
+        }
+      }
+      return send(res, 200, { ok: true });
+    }
     if (p === "/api/claude/cancel" && req.method === "POST") {
+      if (agent && agent.via === "desktop" && agent.status === "running") { agent.cancelled = true; clearInterval(agent.watch); if (desktopQueue && desktopQueue.id === agent.id) desktopQueue = null; agent.status = "cancelled"; agent.phase = "已取消"; }
       if (agent?.child) { agent.cancelled = true; try { process.platform === "win32" ? execFile("taskkill", ["/pid", String(agent.child.pid), "/T", "/F"]) : agent.child.kill(); } catch {} }
       if (agent && agent.kind === "tasks") { try { const f = readFilm(agent.film); for (const x of f.notes || []) if (x.status === "queued") x.status = "open"; writeFilm(agent.film, f); } catch {} }
       return send(res, 200, { ok: true });
