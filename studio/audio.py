@@ -1,11 +1,13 @@
-"""按 film.json 合成声音（numpy，零素材），输出三个文件：
+"""按 film.json 合成声音（numpy），输出这些文件：
   out/<film>/audio/bgm.wav   BGM 分轨（按 bgm 片段的 mood 生成）
   out/<film>/audio/sfx.wav   音效分轨（每个 sfx 事件一个音）
-  out/<film>/audio/mix.wav   最终混音 = bgm × mix.bgm + sfx × mix.sfx，峰值归位 + tanh 软压到 −1 dBFS
+  out/<film>/audio/orig.wav  素材原声分轨（直接用视频素材当画面的镜头，media.volume > 0 时带上视频自己的声音）
+  out/<film>/audio/mix.wav   最终混音 = bgm × mix.bgm + sfx × mix.sfx + 原声 × mix.orig，峰值归位 + tanh 软压到 −1 dBFS
+bgm / sfx 片段带 media 字段（{id, trim, loop, fadeIn, fadeOut}）时，用素材库 films/<id>/media/ 里的音频（或视频的声音）代替合成。
 编辑器预览和最终导出都播放同一个 mix.wav，所以听到的就是导出的。
 用法：python -I studio/audio.py films/<id>/film.json out/<id>/audio
 """
-import json, math, os, sys, wave
+import json, math, os, subprocess, sys, wave
 import numpy as np
 from scipy.signal import butter, sosfilt
 
@@ -58,12 +60,35 @@ def bgm_clip(mood, d):
     return np.zeros(int(d * SR))
 
 def place(bus, sig, t, g):
+    """bus 是 (2, N) 立体声；sig 可以是单声道 (n,) 或立体声 (2, n)"""
     j = int(round(t * SR))
-    if j >= len(bus): return
-    n = min(len(sig), len(bus) - j); bus[j:j + n] += g * sig[:n]
+    if j >= bus.shape[1] or j < 0 and -j >= sig.shape[-1]: return
+    if j < 0: sig = sig[..., -j:]; j = 0
+    n = min(sig.shape[-1], bus.shape[1] - j); bus[:, j:j + n] += g * sig[..., :n]
+
+def load_media(path, trim, dur, loop=False):
+    """用 ffmpeg 把素材的声音解码成 48k 立体声浮点（从 trim 秒开始取 dur 秒）。loop 时不够长就循环"""
+    cmd = ["ffmpeg", "-v", "error", "-ss", f"{max(0, trim):.3f}", "-i", path, "-vn", "-ac", "2", "-ar", str(SR), "-f", "f32le"]
+    if not loop: cmd += ["-t", f"{dur:.3f}"]
+    cmd += ["-"]
+    r = subprocess.run(cmd, capture_output=True)
+    if r.returncode != 0: print("读不了素材声音", os.path.basename(path), r.stderr.decode("utf-8", "ignore")[:200]); return None
+    x = np.frombuffer(r.stdout, dtype=np.float32).reshape(-1, 2).T.astype(np.float64)
+    if not x.shape[1]: return None
+    n = int(dur * SR)
+    if loop and x.shape[1] < n: x = np.tile(x, (1, n // x.shape[1] + 1))
+    return x[:, :n]
+
+def fade(x, fi, fo):
+    n = x.shape[-1]
+    a = min(n, int(max(fi, 0.005) * SR)); b = min(n, int(max(fo, 0.005) * SR))
+    if a: x[..., :a] *= np.linspace(0, 1, a)
+    if b: x[..., n - b:] *= np.linspace(1, 0, b)
+    return x
 
 def write(path, x):
     st = np.stack([x, x]) if x.ndim == 1 else x
+    if not np.all(np.isfinite(st)): st = np.nan_to_num(st)
     with wave.open(path, "wb") as w:
         w.setnchannels(2); w.setsampwidth(2); w.setframerate(SR)
         w.writeframes((np.clip(st, -1, 1) * 32767).astype(np.int16).T.tobytes())
@@ -72,22 +97,51 @@ def main(film_path, out_dir):
     F = json.load(open(film_path, encoding="utf-8"))
     frames = sum(max(1, round(s["dur"] * F["fps"])) for s in F["shots"])
     D = frames / F["fps"]; N = int(round(D * SR))
-    bgm = np.zeros(N); sfx = np.zeros(N)
+    bgm = np.zeros((2, N)); sfx = np.zeros((2, N)); orig = np.zeros((2, N))
+    mdir = os.path.join(os.path.dirname(os.path.abspath(film_path)), "media")
+    try: assets = {a["id"]: a for a in json.load(open(os.path.join(mdir, "index.json"), encoding="utf-8"))["assets"]}
+    except Exception: assets = {}
+    def media_sig(m, dur, default_loop=False):
+        a = assets.get(m.get("id"))
+        if not a: print("素材不存在", m.get("id")); return None
+        if a["kind"] not in ("audio", "video"): print("素材不是音频或视频", m.get("id")); return None
+        x = load_media(os.path.join(mdir, a["file"]), float(m.get("trim", 0) or 0), dur, m.get("loop", default_loop))
+        return None if x is None else fade(x, float(m.get("fadeIn", 0) or 0), float(m.get("fadeOut", 0) or 0))
     for c in F.get("bgm", []):
-        place(bgm, bgm_clip(c["mood"], c["dur"]), c["t"], c.get("gain", 1))
+        if c.get("media", {}).get("id"):
+            x = media_sig(c["media"], c["dur"], True)
+            if x is not None: place(bgm, x, c["t"], c.get("gain", 1))
+        elif c.get("mood"): place(bgm, bgm_clip(c["mood"], c["dur"]), c["t"], c.get("gain", 1))
     for e in F.get("sfx", []):
-        g = SFX.get(e["kind"])
-        if g is None: print("未知音效", e["kind"]); continue
+        if e.get("media", {}).get("id"):
+            a = assets.get(e["media"]["id"]); d = float(e.get("dur") or (a or {}).get("duration") or 2)
+            x = media_sig(e["media"], d)
+            if x is not None: place(sfx, x, e["t"], e.get("gain", 1))
+            continue
+        g = SFX.get(e.get("kind"))
+        if g is None: print("未知音效", e.get("kind")); continue
         place(sfx, g(), e["t"], e.get("gain", 1))
+    # 直接用视频素材当画面的镜头：带上视频原声（media.volume，默认 0 = 静音）
+    acc = 0
+    for s_ in F["shots"]:
+        n = max(1, round(s_["dur"] * F["fps"])); t0 = acc / F["fps"]; acc += n
+        m = s_.get("media") or {}
+        if m.get("id") and float(m.get("volume", 0) or 0) > 0:
+            a = assets.get(m["id"])
+            if a and a["kind"] == "video" and a.get("hasAudio"):
+                x = media_sig({**m, "fadeIn": m.get("fadeIn", 0.01), "fadeOut": m.get("fadeOut", 0.01)}, n / F["fps"], m.get("loop", False))
+                if x is not None: place(orig, x, t0, float(m["volume"]))
     m = F.get("mix", {})
-    out = bgm * (0 if m.get("muteBgm") else m.get("bgm", 1)) + sfx * (0 if m.get("muteSfx") else m.get("sfx", 1))
-    peak = np.max(np.abs(out)) + 1e-9
+    out = bgm * (0 if m.get("muteBgm") else m.get("bgm", 1)) + sfx * (0 if m.get("muteSfx") else m.get("sfx", 1)) + orig * (0 if m.get("muteOrig") else m.get("orig", 1))
+    if N == 0: out = np.zeros((2, 0))
+    peak = (np.max(np.abs(out)) if N else 0) + 1e-9
     out = out / peak; out = np.tanh(2.0 * out) / np.tanh(2.0); out *= 10 ** (-1 / 20) / (np.max(np.abs(out)) + 1e-9)
-    fi = int(0.02 * SR); out[:fi] *= np.linspace(0, 1, fi)
+    fi = min(N, int(0.02 * SR)); out[:, :fi] *= np.linspace(0, 1, fi)
     os.makedirs(out_dir, exist_ok=True)
-    sc = 10 ** (-1 / 20) / max(np.max(np.abs(bgm)), np.max(np.abs(sfx)), 1e-9)
+    sc = 10 ** (-1 / 20) / max(np.max(np.abs(bgm)), np.max(np.abs(sfx)), np.max(np.abs(orig)), 1e-9)
     write(os.path.join(out_dir, "bgm.wav"), bgm * sc)
     write(os.path.join(out_dir, "sfx.wav"), sfx * sc)
+    write(os.path.join(out_dir, "orig.wav"), orig * sc)
     write(os.path.join(out_dir, "mix.wav"), out)
     print(json.dumps({"duration": D, "sfx": len(F.get("sfx", [])), "bgm": len(F.get("bgm", []))}))
 

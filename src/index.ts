@@ -8,7 +8,7 @@ const Root: React.FC = () =>
   React.createElement(Composition, {
     id: "Film",
     component: FilmComp as any,
-    defaultProps: { film: { title: "", fps: 30, width: 1920, height: 1080, palette: {}, shots: [], captions: [], sfx: [], bgm: [] } as Film, filmId: "", audio: "" },
+    defaultProps: { film: { title: "", fps: 30, width: 1920, height: 1080, palette: {}, shots: [], captions: [], sfx: [], bgm: [] } as Film, filmId: "", audio: "", assets: {} },
     fps: 30, width: 1920, height: 1080, durationInFrames: 1,
     calculateMetadata: ({ props }: { props: { film: Film } }) => ({
       durationInFrames: filmFrames(props.film), fps: props.film.fps, width: props.film.width, height: props.film.height,

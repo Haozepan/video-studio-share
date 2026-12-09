@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Player, PlayerRef } from "@remotion/player";
 import { FilmComp, filmFrames } from "../../src/Film";
-import { api, clone, fmt, FPS, label, MOODS, Note, noteStatus, RATIOS, RESOLUTIONS, SFX_KINDS, uid } from "./api";
+import { api, clone, fmt, fmtDur, FPS, label, MediaAsset, mediaUrl, MOODS, Note, noteStatus, playerAssets, RATIOS, RESOLUTIONS, SFX_KINDS, uid } from "./api";
+import { MediaPanel } from "./Media";
 import { Sel, Timeline } from "./Timeline";
 import { SkillPicker, StylePicker } from "./Pickers";
 import { loadLive } from "./live";
@@ -37,6 +38,9 @@ export const Editor: React.FC<{ id: string; home: () => void }> = ({ id, home })
   const [desk, setDesk] = useState(false);
   const [liveV, setLiveV] = useState(0), [liveErr, setLiveErr] = useState<string | null>(null);
   const [noteDraft, setNoteDraft] = useState(""), [noteScope, setNoteScope] = useState("any");
+  const [assets, setAssets] = useState<MediaAsset[]>([]);
+  const reloadAssets = useCallback(async () => { const r = await api(`/api/media/${id}`).catch(() => null); if (r) setAssets(r.assets); }, [id]);
+  useEffect(() => { reloadAssets(); }, [id]);
   const player = useRef<PlayerRef>(null);
   const hist = useRef<{ past: any[]; future: any[]; lastKey: string }>({ past: [], future: [], lastKey: "" });
   const saveT = useRef<any>(null), filmRef = useRef<any>(null);
@@ -53,7 +57,7 @@ export const Editor: React.FC<{ id: string; home: () => void }> = ({ id, home })
   useEffect(() => { api(`/api/film/${id}`).then((f) => { setFilm(f); refresh(); }); }, [id]);
   // 实时预览：Claude（或你自己）改场景代码 → 服务器只打包这支片的场景 → 这里热替换进播放器；
   // 改 film.json → 重新载入时间线。做到哪，预览就跟到哪
-  const liveRef = useRef({ v: 0, filmV: 0 });
+  const liveRef = useRef({ v: 0, filmV: 0, mediaV: 0 });
   useEffect(() => {
     let stop = false;
     const tick = async () => {
@@ -65,12 +69,14 @@ export const Editor: React.FC<{ id: string; home: () => void }> = ({ id, home })
           liveRef.current.v = s.v;
           try { await loadLive(id, s.url); resumeAt.current = timeRef.current; setLiveV(s.v); refresh(); } catch (e: any) { setLiveErr(e.message); }
         }
+        if (s.mediaV && s.mediaV !== liveRef.current.mediaV) { liveRef.current.mediaV = s.mediaV; reloadAssets(); setAudioDirty(true); }
         if (s.filmV && s.filmV !== liveRef.current.filmV) {
           const first = !liveRef.current.filmV; liveRef.current.filmV = s.filmV;
           // 没有未保存改动时才载入（Claude 工作时编辑已锁定，所以一定会载入）
           if (!first && filmRef.current && (savedRef.current || busyRef.current)) {
             const f = await api(`/api/film/${id}`).catch(() => null);
-            if (f && f.updatedAt !== filmRef.current.updatedAt) { setFilm(f); setAudioDirty(true); refresh(); if (!busyRef.current) say("检测到外部修改，已重新载入"); }
+            const strip = (x: any) => JSON.stringify({ ...x, updatedAt: 0 });
+            if (f && strip(f) !== strip(filmRef.current)) { setFilm(f); setAudioDirty(true); refresh(); if (!busyRef.current) say("检测到外部修改，已重新载入"); }
           }
         }
       }
@@ -110,7 +116,8 @@ export const Editor: React.FC<{ id: string; home: () => void }> = ({ id, home })
     setAudio(a.mix); setAudioDirty(false); say("声音已更新");
     Promise.all([peaks(a.bgm), peaks(a.sfx)]).then(([b, s]) => setWave({ bgm: b, sfx: s })).catch(() => {});
   };
-  const play = async () => { const p = player.current; if (!p) return; if (p.isPlaying()) return p.pause(); if (audioDirty && (film.sfx.length || film.bgm.length)) await updateAudio(); p.play(); };
+  const hasSound = (f: any) => f.sfx.length || f.bgm.length || f.shots.some((s: any) => s.media?.volume > 0);
+  const play = async () => { const p = player.current; if (!p) return; if (p.isPlaying()) return p.pause(); if (audioDirty && hasSound(film)) await updateAudio(); p.play(); };
 
   useEffect(() => {
     const p = player.current; if (!p || !film) return;
@@ -148,7 +155,8 @@ export const Editor: React.FC<{ id: string; home: () => void }> = ({ id, home })
   const busy = (agent?.status === "running" || agent?.status === "building") && agent.film === id;
   busyRef.current = !!busy;
 
-  const inputProps = useMemo(() => ({ film, filmId: id, audio: audioDirty ? "" : audio }), [film, audio, audioDirty]);
+  const passets = useMemo(() => playerAssets(id, assets), [assets]);
+  const inputProps = useMemo(() => ({ film, filmId: id, audio: audioDirty ? "" : audio, assets: passets }), [film, audio, audioDirty, passets]);
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement).closest("input,textarea,select")) return;
@@ -178,6 +186,49 @@ export const Editor: React.FC<{ id: string; home: () => void }> = ({ id, home })
       if (kind === "bgm") { const bid = uid("b", f.bgm); f.bgm.push({ id: bid, t: +time.toFixed(2), dur: 6, mood: "", gain: 0.5, desc: "" }); setSel({ kind: "bgm", id: bid }); }
     });
     setTab("inspect");
+  };
+  // 用素材：加成镜头 / BGM / 音效。at = 放在第几秒（拖到时间线时给出），不给就放在播放头
+  const useAsset = (a: MediaAsset, as: "shot" | "bgm" | "sfx", at?: number) => {
+    const t = +(at ?? time).toFixed(2);
+    change((f) => {
+      if (as === "shot") {
+        const sid = uid("s", f.shots);
+        // 拖到哪个镜头上：落在它前半就插在前面，后半就插在后面；没给时间就放在选中镜头后面或最后
+        let after = f.shots.length;
+        if (at != null) { let acc = 0; for (let i = 0; i < f.shots.length; i++) { const d = Math.round(f.shots[i].dur * f.fps) / f.fps; if (at < acc + d) { after = at < acc + d / 2 ? i : i + 1; break; } acc += d; } }
+        else if (sel?.kind === "shot") after = f.shots.findIndex((x: any) => x.id === sel.id) + 1;
+        const dur = a.kind === "video" && a.duration ? Math.min(+a.duration.toFixed(2), 10) : 3;
+        f.shots.splice(after, 0, { id: sid, scene: "", dur, desc: "", props: {}, status: "done", media: { id: a.id, fit: "cover", trim: 0, volume: a.kind === "video" && a.hasAudio ? 1 : 0 } });
+        setSel({ kind: "shot", id: sid });
+      }
+      if (as === "bgm") { const bid = uid("b", f.bgm); f.bgm.push({ id: bid, t, dur: +Math.min(a.duration || 10, Math.max(1, (duration - t) || 10)).toFixed(2), mood: "", gain: 0.6, desc: "", media: { id: a.id, trim: 0, fadeIn: 0.5, fadeOut: 1, loop: true } }); setSel({ kind: "bgm", id: bid }); }
+      if (as === "sfx") { const eid = uid("e", f.sfx); f.sfx.push({ id: eid, t, kind: "", gain: 0.8, desc: "", dur: +Math.min(a.duration || 2, 8).toFixed(2), media: { id: a.id, trim: 0 } }); setSel({ kind: "sfx", id: eid }); }
+    });
+    setTab("inspect"); say(`已用素材「${a.name}」`);
+  };
+  const assetOf = (mid?: string) => assets.find((x) => x.id === mid);
+  const setMedia = (k: string, v: any) => change((f) => { const it = listOf(f, sel!.kind).find((x: any) => x.id === sel!.id); it.media = { ...(it.media || {}), [k]: v }; }, `media:${sel!.id}:${k}`);
+  const MediaBox = (it: any, as: "shot" | "bgm" | "sfx") => {
+    const a = assetOf(it.media?.id);
+    const used = (it.media.trim || 0) + (as === "sfx" ? it.dur || 0 : it.dur);
+    return (
+      <div className="media-box">
+        <div className="mb-h">{a?.thumb ? <img src={mediaUrl(id, a.thumb)} /> : null}<div><b>素材</b> {a ? a.name : <span className="error">{it.media.id} 已不在素材库</span>}<div className="muted small">{a ? `${a.id}${a.duration ? " · " + fmtDur(a.duration) : ""}${a.width ? ` · ${a.width}×${a.height}` : ""}` : ""}</div></div></div>
+        <div className="row">
+          {a?.kind !== "image" && num("从素材第几秒开始", it.media.trim || 0, (n) => setMedia("trim", Math.max(0, Math.min(n, (a?.duration || 1e9) - 0.1))), 0.1)}
+          {as === "shot" && <label className="f"><span>铺满方式</span><select value={it.media.fit || "cover"} onChange={(e) => setMedia("fit", e.target.value)}><option value="cover">铺满（裁边）</option><option value="contain">完整显示（留边）</option></select></label>}
+          {as !== "shot" && num("淡入（秒）", it.media.fadeIn || 0, (n) => setMedia("fadeIn", Math.max(0, n)), 0.1)}
+        </div>
+        <div className="row">
+          {as === "shot" && a?.kind === "video" && num("原声音量（0 = 静音）", it.media.volume ?? 0, (n) => setMedia("volume", Math.max(0, n)), 0.05)}
+          {as !== "shot" && num("淡出（秒）", it.media.fadeOut || 0, (n) => setMedia("fadeOut", Math.max(0, n)), 0.1)}
+          {as === "sfx" && num("时长（秒）", it.dur || a?.duration || 2, (n) => set("dur", Math.max(0.05, n)), 0.1)}
+        </div>
+        {(as === "bgm" || (as === "shot" && a?.kind === "video")) && <label className="fi"><input type="checkbox" checked={!!it.media.loop} onChange={(e) => setMedia("loop", e.target.checked)} /><span>素材不够长就循环</span></label>}
+        {a && a.duration && used > a.duration + 0.05 && !it.media.loop ? <div className="muted small">素材只有 {fmtDur(a.duration)}，后面会{as === "shot" ? "停在最后一帧" : "没有声音"}</div> : null}
+        <button className="ghost small" onClick={() => change((f) => { const x = listOf(f, sel!.kind).find((y: any) => y.id === sel!.id); delete x.media; })}>不用这个素材</button>
+      </div>
+    );
   };
   const remove = () => {
     if (!sel) return;
@@ -239,18 +290,21 @@ export const Editor: React.FC<{ id: string; home: () => void }> = ({ id, home })
     const relatedList = related.length ? <div className="related"><h4>这个元素的批注</h4>{related.map((n: Note) => <div key={n.id} className={"note-mini " + nst(n)} onClick={() => { setSel({ kind: "note", id: n.id }); }}>{nst(n) === "done" ? "✓" : nst(n) === "queued" ? "⧗" : "✎"} {n.text}{n.reply ? <div className="muted small">↳ {n.reply}</div> : null}</div>)}</div> : null;
 
     if (sel.kind === "shot") {
-      const todo = !selected.scene;
+      const isMedia = !selected.scene && !!selected.media?.id;
+      const todo = !selected.scene && !isMedia;
       return (<>
-        <h3>镜头 {selected.id} <span className="muted">{fmt(shotStart(selected.id))}</span> <span className={"pill " + (todo ? "todo" : "done")}>{todo ? "待制作" : "已制作"}</span></h3>
+        <h3>镜头 {selected.id} <span className="muted">{fmt(shotStart(selected.id))}</span> <span className={"pill " + (todo ? "todo" : "done")}>{todo ? "待制作" : isMedia ? "素材" : "已制作"}</span></h3>
+        {isMedia && MediaBox(selected, "shot")}
         {txt("描述这个镜头", selected.desc, (s) => set("desc", s), true, "画面里有什么、怎么动、要表达什么。比如：一条红色斜带从左下砸入，上面写着问题；背景是纸色。")}
         {num("时长（秒）", selected.dur, (n) => set("dur", Math.max(1 / film.fps, n)), 0.1, 0.1)}
         <div className="row"><button onClick={() => moveShot(-1)}>← 前移</button><button onClick={() => moveShot(1)}>后移 →</button></div>
-        {!todo && (<>
+        {!todo && !isMedia && (<>
           <label className="f"><span>场景代码</span><select value={selected.scene} onChange={(e) => set("scene", e.target.value, false)}>{[selected.scene, ...scenes.filter((s) => s !== selected.scene)].map((s) => <option key={s}>{s}</option>)}</select></label>
           {Object.keys(selected.props || {}).length ? <h4>可直接改的文字 / 参数</h4> : null}
           {Object.entries(selected.props || {}).map(([k, v]) => typeof v === "number" ? <React.Fragment key={k}>{num(k, v as number, (n) => setProp(k, n), 1)}</React.Fragment> : typeof v === "string" ? <React.Fragment key={k}>{txt(k, v, (s) => setProp(k, s))}</React.Fragment> : null)}
           <p className="muted small">{cached[selected.id] ? "✓ 已缓存：导出时直接复用" : "● 改过：导出时会重渲这个镜头"}</p>
         </>)}
+        {isMedia && <p className="muted small">想在素材上加字、加动画，就在描述里写清楚，再加一条批注交给 Claude：它会写一个场景，用 useAsset / &lt;Asset /&gt; 把这个素材叠进去。</p>}
         {todo && <p className="muted small">写好描述后，在下面加一条批注「做这个镜头」交给 Claude，或在「制作单」里整片交给 Claude。做好后这里会出现场景和可直接改的参数。</p>}
         {todo && scenes.length > 0 && <label className="f"><span>或者套用这支片已有的场景</span><select value="" onChange={(e) => e.target.value && change((f) => { const s = f.shots.find((x: any) => x.id === sel!.id); s.scene = e.target.value; s.status = "done"; })}><option value="">选择…</option>{scenes.map((s) => <option key={s}>{s}</option>)}</select></label>}
         {relatedList}{NoteBox()}
@@ -264,15 +318,17 @@ export const Editor: React.FC<{ id: string; home: () => void }> = ({ id, home })
     </>);
     if (sel.kind === "sfx") return (<>
       <h3>音效 {selected.id}</h3>
+      {selected.media?.id ? MediaBox(selected, "sfx") : null}
       {txt("描述想要的声音", selected.desc, (s) => set("desc", s), true, "比如：红带砸下来的那一下，要有重量感")}
-      <label className="f"><span>音色</span><select value={selected.kind} onChange={(e) => set("kind", e.target.value, false)}><option value="">（待定：交给 Claude 选）</option>{SFX_KINDS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></label>
+      {!selected.media?.id && <label className="f"><span>音色</span><select value={selected.kind} onChange={(e) => set("kind", e.target.value, false)}><option value="">（待定：交给 Claude 选）</option>{SFX_KINDS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></label>}
       <div className="row">{num("时间", selected.t, (n) => set("t", Math.max(0, n)), 1 / 30)}{num("音量", selected.gain, (n) => set("gain", Math.max(0, n)))}</div>
       {relatedList}{NoteBox()}
     </>);
     if (sel.kind === "bgm") return (<>
       <h3>BGM {selected.id}</h3>
+      {selected.media?.id ? MediaBox(selected, "bgm") : null}
       {txt("描述想要的音乐", selected.desc, (s) => set("desc", s), true, "比如：开场安静、慢慢起来，到第 40 秒最满")}
-      <label className="f"><span>情绪</span><select value={selected.mood} onChange={(e) => set("mood", e.target.value, false)}><option value="">（待定：交给 Claude 选）</option>{MOODS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></label>
+      {!selected.media?.id && <label className="f"><span>情绪</span><select value={selected.mood} onChange={(e) => set("mood", e.target.value, false)}><option value="">（待定：交给 Claude 选）</option>{MOODS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></label>}
       <div className="row">{num("开始", selected.t, (n) => set("t", Math.max(0, n)))}{num("时长", selected.dur, (n) => set("dur", Math.max(0.5, n)))}</div>
       {num("音量", selected.gain, (n) => set("gain", Math.max(0, n)))}
       {relatedList}{NoteBox()}
@@ -336,7 +392,7 @@ export const Editor: React.FC<{ id: string; home: () => void }> = ({ id, home })
 
   const notes: Note[] = film.notes || [];
   const openN = notes.filter((n) => nst(n) === "open" && n.text?.trim()).length;
-  const todoShots = film.shots.filter((s: any) => !s.scene).length;
+  const todoShots = film.shots.filter((s: any) => !s.scene && !s.media?.id).length;
   const b = film.brief || {};
   const cachedCount = film.shots.filter((s: any) => cached[s.id]).length;
   const TABS: [Tab, string][] = [["inspect", "检查器"], ["notes", `批注${openN ? " " + openN : ""}`], ["brief", "制作单"], ["style", `风格${film.styles?.length ? " " + film.styles.length : ""}`], ["skill", `Skill${film.skills?.length ? " " + film.skills.length : ""}`], ["export", "导出"]];
@@ -359,6 +415,7 @@ export const Editor: React.FC<{ id: string; home: () => void }> = ({ id, home })
         <button className="primary" onClick={() => setTab("export")}>导出</button>
       </header>
       <main>
+        <MediaPanel film={id} assets={assets} reload={reloadAssets} say={say} onUse={(a, as) => useAsset(a, as)} locked={busy} />
         <section className="viewer">
           <div className="stage">
             {liveErr && <div className="live-err"><b>场景代码有错误，预览停在上一个能运行的版本</b><pre>{liveErr}</pre></div>}
@@ -380,7 +437,7 @@ export const Editor: React.FC<{ id: string; home: () => void }> = ({ id, home })
             <button className="play" onClick={play} disabled={!film.shots.length}>{playing ? "⏸" : "▶"}</button>
             <button onClick={() => player.current?.seekTo(Math.round((time + 1 / film.fps) * film.fps))} disabled={!film.shots.length}>▶|</button>
             <span className="tc">{fmt(time)} / {fmt(film.shots.length ? duration : 0)}</span>
-            <span className="muted small">{film.sfx.length || film.bgm.length ? (audioDirty ? "声音有改动 · 播放时更新" : "声音已同步") : ""}</span>
+            <span className="muted small">{hasSound(film) ? (audioDirty ? "声音有改动 · 播放时更新" : "声音已同步") : ""}</span>
             <span className="grow" />
             <div className="adders"><button onClick={() => add("shot")}>＋镜头</button><button onClick={() => add("caption")}>＋字幕</button><button onClick={() => add("sfx")}>＋音效</button><button onClick={() => add("bgm")}>＋BGM</button><button className="note-add" onClick={addRangeNote} disabled={!film.shots.length} title="从播放头开始框一段时间，整段修改">＋批注</button></div>
             <button onClick={remove} disabled={!sel}>删除</button>
@@ -456,7 +513,7 @@ export const Editor: React.FC<{ id: string; home: () => void }> = ({ id, home })
             {tab === "export" && (<>
               <h3>导出</h3>
               <p className="muted small">只重渲改过的镜头（带 ● 的），其余从缓存拼接。待制作的镜头（✎）会导出成描述卡片。</p>
-              <div className="shotlist">{film.shots.map((s: any) => <div key={s.id} className={!s.scene ? "todo" : cached[s.id] ? "ok" : "dirty"}>{!s.scene ? "✎" : cached[s.id] ? "✓" : "●"} {s.id} · {s.scene || "待制作"} · {s.dur}s</div>)}</div>
+              <div className="shotlist">{film.shots.map((s: any) => <div key={s.id} className={!s.scene && !s.media?.id ? "todo" : cached[s.id] ? "ok" : "dirty"}>{!s.scene && !s.media?.id ? "✎" : cached[s.id] ? "✓" : "●"} {s.id} · {s.scene || (s.media?.id ? "素材 " + (assetOf(s.media.id)?.name || s.media.id) : "待制作")} · {s.dur}s</div>)}</div>
               <div className="muted small">缓存 {cachedCount}/{film.shots.length} · {film.width}×{film.height} · {film.fps} fps</div>
               <button className="primary wide" onClick={startExport} disabled={job?.status === "running" || !film.shots.length}>{job?.status === "running" ? "导出中…" : "导出视频"}</button>
               {job && job.film === id && (<div className="job">
@@ -471,7 +528,16 @@ export const Editor: React.FC<{ id: string; home: () => void }> = ({ id, home })
           </div>
         </aside>
       </main>
-      <Timeline film={film} duration={duration} time={time} pps={pps} sel={sel} cached={cached} wave={wave}
+      <Timeline film={film} filmId={id} duration={duration} time={time} pps={pps} sel={sel} cached={cached} wave={wave} assets={assets}
+        onDropAsset={(aid, kind, t) => {
+          const a = assets.find((x) => x.id === aid); if (!a) return;
+          if (busy) return say("Claude 正在修改这支片，等它改完再编辑");
+          if (a.kind === "text") return say("文字稿不上时间线：在制作单或批注里提到它，Claude 会读");
+          if (kind === "shot" && a.kind === "audio") return say("音频要拖到 BGM 或音效轨");
+          if (kind !== "shot" && a.kind === "image") return say("图片要拖到画面轨");
+          if (kind !== "shot" && a.kind === "video" && !a.hasAudio) return say("这个视频没有声音");
+          useAsset(a, kind, t);
+        }}
         onSeek={seek} onSelect={(s) => { setSel(s); if (s && tab !== "notes") setTab("inspect"); }} onChange={change} />
     </div>
   );

@@ -21,3 +21,28 @@ export const label = (pairs: [string, string][], v: string) => pairs.find((p) =>
 
 export type Note = { id: string; t: number; t1?: number; text: string; target?: { kind: "shot" | "caption" | "sfx" | "bgm" | "range"; id?: string }; scope?: string; status?: "open" | "queued" | "done"; reply?: string; createdAt?: string; done?: boolean };
 export const noteStatus = (n: Note) => n.status || (n.done ? "done" : "open");
+
+/* 素材库 */
+export type MediaAsset = {
+  id: string; kind: "image" | "video" | "audio" | "text"; name: string; file: string; size: number; note?: string; addedAt?: string;
+  width?: number; height?: number; duration?: number; fps?: number; codec?: string; hasAudio?: boolean;
+  thumb?: string; proxy?: string; textFile?: string; chars?: number; preview?: string; subtitle?: boolean; used?: string[]; duplicate?: boolean;
+};
+export const MEDIA_KINDS: [MediaAsset["kind"], string][] = [["video", "视频"], ["image", "图片"], ["audio", "音频"], ["text", "文字稿"]];
+export const mediaUrl = (film: string, rel?: string) => (rel ? `/media/${film}/${rel.split("/").map(encodeURIComponent).join("/")}` : "");
+/** 预览用的地址：浏览器放不了的视频用转好的预览版 */
+export const previewUrl = (film: string, a: MediaAsset) => mediaUrl(film, a.proxy && a.proxy.startsWith(".thumbs/") ? a.proxy : a.file);
+/** 给播放器的素材表（不含文字稿） */
+export const playerAssets = (film: string, list: MediaAsset[]) => Object.fromEntries(list.filter((a) => a.kind !== "text").map((a) => [a.id, { ...a, url: previewUrl(film, a) }]));
+/** 上传一个文件（带进度） */
+export function uploadFile(film: string, file: File, onProgress?: (p: number) => void): Promise<MediaAsset> {
+  return new Promise((resolve, reject) => {
+    const x = new XMLHttpRequest();
+    x.open("POST", `/api/media/${film}/upload?name=${encodeURIComponent(file.name)}`);
+    x.upload.onprogress = (e) => e.lengthComputable && onProgress?.(e.loaded / e.total);
+    x.onload = () => { let j: any = {}; try { j = JSON.parse(x.responseText); } catch {} x.status < 300 ? resolve(j) : reject(new Error(j.error || x.statusText)); };
+    x.onerror = () => reject(new Error("上传失败"));
+    x.send(file);
+  });
+}
+export const fmtDur = (t?: number) => (t == null ? "" : t < 60 ? `${t.toFixed(t < 10 ? 1 : 0)}s` : `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`);

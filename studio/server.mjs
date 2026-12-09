@@ -18,6 +18,14 @@
 //   GET  /api/desktop                编辑器查看：有没有 Claude 在等、最近一次心跳
 //   GET/POST /api/prefs              用户偏好：预选风格、预选 skill（studio/prefs.json，不进 git）
 //   GET  /api/library, /api/skills   风格库与 skill 列表（只读）
+//   素材库（films/<id>/media/）：
+//   GET  /api/media/<id>                         素材清单（含用到它的地方）
+//   POST /api/media/<id>/upload?name=<文件名>     上传一个文件（请求体就是文件内容，复制进素材库）
+//   POST /api/media/<id>/import {paths:[…]}       从本机路径导入（复制，不动原文件）
+//   POST /api/media/<id>/text {text, name}       粘贴一段文字稿
+//   GET  /api/media/<id>/<素材id>/text            文字稿全文；POST /api/media/<id>/<素材id> {name, note} 改名、写备注
+//   POST /api/media/<id>/<素材id>/delete          移出素材库（文件进 .trash）
+//   GET  /media/<id>/<文件>                       素材文件本身（支持 Range，视频可拖动）
 // 只监听 127.0.0.1。
 import http from "node:http";
 import fs from "node:fs";
@@ -30,7 +38,8 @@ import { loadConfig, ROOT } from "./lib/config.mjs";
 import { blankFilm, filmDir, filmPath, filmScenes, listFilms, readFilm, safeId, sizeFor, writeFilm, writeRegistry } from "./lib/films.mjs";
 import { writeBrief, writeTasks } from "./lib/brief.mjs";
 import { runClaude } from "./lib/agent.mjs";
-import { liveStatus } from "./lib/live.mjs";
+import { liveStatus, stopLive } from "./lib/live.mjs";
+import { addFile, addText, editAsset, getAsset, kindOf, listAssets, MEDIA_MIME, mediaDir, removeAsset, resumeProxies, usagesOf } from "./lib/media.mjs";
 
 const run = promisify(execFile);
 const root = ROOT;
@@ -45,7 +54,7 @@ const PREFS = path.join(root, "studio", "prefs.json");
 const readPrefs = () => { try { return JSON.parse(fs.readFileSync(PREFS, "utf8")); } catch { return { styles: [], skills: [] }; } };
 const writePrefs = (p) => { const o = { ...readPrefs(), ...p }; fs.writeFileSync(PREFS, JSON.stringify({ styles: o.styles || [], skills: o.skills || [], worker: o.worker || { via: "desktop", model: "", effort: "" } }, null, 2) + "\n"); };
 
-const MIME = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".wav": "audio/wav", ".mp4": "video/mp4", ".jpg": "image/jpeg", ".png": "image/png", ".svg": "image/svg+xml", ".ico": "image/x-icon", ".woff2": "font/woff2", ".woff": "font/woff", ".map": "application/json" };
+const MIME = { ...MEDIA_MIME, ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".wav": "audio/wav", ".mp4": "video/mp4", ".jpg": "image/jpeg", ".png": "image/png", ".svg": "image/svg+xml", ".ico": "image/x-icon", ".woff2": "font/woff2", ".woff": "font/woff", ".map": "application/json" };
 const send = (res, code, data) => { res.writeHead(code, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" }); res.end(JSON.stringify(data)); };
 async function body(req) { let s = ""; for await (const c of req) { s += c; if (s.length > 4e6) throw new Error("请求太大"); } return s ? JSON.parse(s) : {}; }
 function serveFile(req, res, file) {
@@ -67,6 +76,7 @@ function newId(title) {
   return id;
 }
 
+const proxiesResumed = new Set();
 let job = null;
 let agent = null;
 // 桌面模式：任务排队，等 desktop.mjs wait 来取
@@ -86,12 +96,54 @@ const server = http.createServer(async (req, res) => {
     if (p.startsWith("/ui/")) return serveFile(req, res, inside(path.join(root, "studio/ui/dist"), p.slice(4)));
     if (p.startsWith("/live/")) return serveFile(req, res, inside(path.join(root, ".cache/live"), p.slice(6)));
     if (p.startsWith("/out/")) return serveFile(req, res, inside(path.join(root, "out"), p.slice(5)));
+    if (p.startsWith("/media/")) { const [, , fid, ...rest] = p.split("/"); return serveFile(req, res, inside(mediaDir(safeId(fid)), rest.join("/"))); }
     if (p.startsWith("/library/")) {
       const [, , g, f] = p.split("/"); const file = styleImage(cfg.styleLibrary, g, f);
       return file ? serveFile(req, res, file) : send(res, 404, { error: "无图" });
     }
     let m;
     if ((m = /^\/api\/live\/([^/]+)$/.exec(p))) return send(res, 200, liveStatus(root, safeId(m[1])));
+    if ((m = /^\/api\/media\/([^/]+)(?:\/([^/]+))?(?:\/([^/]+))?$/.exec(p))) {
+      const id = safeId(m[1]), a2 = m[2], a3 = m[3];
+      if (!fs.existsSync(filmPath(id))) throw new Error("没有这支片");
+      if (!a2 && req.method === "GET") {
+        if (!proxiesResumed.has(id)) { proxiesResumed.add(id); resumeProxies(id); }
+        const film = readFilm(id);
+        const src = fs.existsSync(path.join(filmDir(id), "scenes")) ? fs.readdirSync(path.join(filmDir(id), "scenes"), { recursive: true }).filter((f) => /\.tsx?$/.test(f)).map((f) => fs.readFileSync(path.join(filmDir(id), "scenes", f), "utf8")).join("\n") : "";
+        return send(res, 200, { assets: listAssets(id).map((a) => ({ ...a, used: usagesOf(film, a.id, src) })) });
+      }
+      if (a2 === "upload" && req.method === "POST") {
+        const name = path.basename(String(url.searchParams.get("name") || "")).slice(0, 200);
+        if (!name || !kindOf(name)) { req.resume(); throw new Error(`不支持的文件类型：${path.extname(name) || name || "（没有文件名）"}。支持图片、视频、音频、文字稿（txt / md / srt / docx…）`); }
+        const tmpf = path.join(tmp, `upload-${Date.now()}-${Math.random().toString(36).slice(2)}${path.extname(name)}`);
+        await new Promise((resolve, reject) => { const w = fs.createWriteStream(tmpf); req.pipe(w); w.on("finish", resolve); w.on("error", reject); req.on("error", reject); });
+        try { return send(res, 200, await addFile(id, tmpf, name, { move: true, python: cfg.python })); }
+        catch (e) { fs.rmSync(tmpf, { force: true }); throw e; }
+      }
+      if (a2 === "import" && req.method === "POST") {
+        const b = await body(req), out = [], errors = [];
+        for (const raw of [].concat(b.paths || []).slice(0, 200)) {
+          const f = String(raw).trim().replace(/^"|"$/g, "");
+          try {
+            if (!path.isAbsolute(f)) throw new Error("要写完整路径");
+            if (!fs.existsSync(f) || !fs.statSync(f).isFile()) throw new Error("找不到文件");
+            out.push(await addFile(id, f, path.basename(f), { python: cfg.python }));
+          } catch (e) { errors.push(`${path.basename(f)}：${e.message}`); }
+        }
+        return send(res, 200, { assets: out, errors });
+      }
+      if (a2 === "text" && req.method === "POST") {
+        const b = await body(req);
+        if (!String(b.text || "").trim()) throw new Error("文字稿是空的");
+        return send(res, 200, await addText(id, b.text, b.name || "文字稿", b.note || ""));
+      }
+      if (a2) {
+        const a = getAsset(id, a2); if (!a) return send(res, 404, { error: "没有这个素材" });
+        if (a3 === "text" && req.method === "GET") return send(res, 200, { text: a.textFile ? fs.readFileSync(path.join(mediaDir(id), a.textFile), "utf8") : "" });
+        if (a3 === "delete" && req.method === "POST") return send(res, 200, { ok: true, trash: removeAsset(root, id, a2) });
+        if (!a3 && req.method === "POST") return send(res, 200, editAsset(id, a2, await body(req)));
+      }
+    }
     if (p === "/api/films" && req.method === "GET") return send(res, 200, { films: listFilms() });
     if (p === "/api/films" && req.method === "POST") {
       const b = await body(req), prefs = readPrefs();
@@ -114,7 +166,9 @@ const server = http.createServer(async (req, res) => {
         // 不直接删：移进 .trash，可以手动找回
         const trash = path.join(root, ".trash", `${id}-${Date.now()}`);
         fs.mkdirSync(path.dirname(trash), { recursive: true });
-        fs.renameSync(filmDir(id), trash);
+        stopLive(id);
+        // Windows 偶尔还有句柄没放开（杀毒、缩略图），稍等重试几次
+        for (let i = 0; ; i++) { try { fs.renameSync(filmDir(id), trash); break; } catch (e) { if (i >= 8 || e.code !== "EPERM" && e.code !== "EBUSY") throw e; await new Promise((r) => setTimeout(r, 250)); } }
         const out = path.join(root, "out", id); if (fs.existsSync(out)) fs.renameSync(out, trash + "-out");
         writeRegistry();
         return send(res, 200, { ok: true, trash: path.relative(root, trash) });

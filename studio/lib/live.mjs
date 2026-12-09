@@ -52,7 +52,7 @@ export async function buildLive(root, id) {
 export function liveStatus(root, id) {
   let s = state.get(id);
   if (!s) {
-    s = { v: 0, error: null, filmV: 0, sceneV: 0 };
+    s = { v: 0, error: null, filmV: 0, sceneV: 0, mediaV: 0 };
     state.set(id, s);
     const dir = filmDir(id);
     const rebuild = async () => {
@@ -64,11 +64,21 @@ export function liveStatus(root, id) {
       s.watcher = fs.watch(dir, { recursive: true }, (_ev, f) => {
         const name = String(f || "").split(path.sep).join("/");
         if (name === "film.json") { s.filmV = Date.now(); return; }
+        if (name === "media/index.json") { s.mediaV = Date.now(); return; }
         if (!name.startsWith("scenes/")) return;
         s.sceneV = Date.now();
         clearTimeout(s.timer); s.timer = setTimeout(rebuild, 300);
       });
     } catch (e) { s.error = "无法监视文件变化：" + e.message; }
   }
-  return { v: s.v, error: s.error, filmV: s.filmV, url: s.v ? `/live/${id}.js?v=${s.v}` : null };
+  return { v: s.v, error: s.error, filmV: s.filmV, mediaV: s.mediaV, url: s.v ? `/live/${id}.js?v=${s.v}` : null };
+}
+
+/** 不再盯这支片（删除、改名前调用：Windows 上被监视的目录不能移动） */
+export function stopLive(id) {
+  const s = state.get(id);
+  if (!s) return;
+  try { s.watcher?.close(); } catch {}
+  clearTimeout(s.timer);
+  state.delete(id);
 }

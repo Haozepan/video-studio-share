@@ -38,10 +38,10 @@ function describeTool(root, name, input = {}) {
 
 export function promptFor(id, kind) {
   if (kind === "brief") return `用 Video Studio 按制作单做片子 ${id}。
-先读 skill/SKILL.md 和 README.md，再读 films/${id}/brief.md 与 films/${id}/film.json，按 SKILL.md 的「流程 A」做：写 films/${id}/scenes/ 下的场景，更新 film.json，运行 node studio/registry.mjs 和 npx tsc --noEmit，用 node studio/stills.mjs 抽帧检查。
+先读 skill/SKILL.md 和 README.md，再读 films/${id}/brief.md 与 films/${id}/film.json，按 SKILL.md 的「流程 A」做。brief.md 里列了用户的素材（films/${id}/media/），能用就用，文字稿要读全文：写 films/${id}/scenes/ 下的场景，更新 film.json，运行 node studio/registry.mjs 和 npx tsc --noEmit，用 node studio/stills.mjs 抽帧检查。
 不要导出成片（用户会在编辑器里预览后自己导出）。不要改 src/Film.tsx、src/lib/、风格库。结束时用两三句话说做了什么。`;
   return `用 Video Studio 处理片子 ${id} 的批注。
-先读 skill/SKILL.md，再读 films/${id}/tasks.md 和 films/${id}/film.json，按 SKILL.md 的「流程 B」处理：只改每条批注锚定的元素或时间段，别的镜头、字幕、音效不动。
+先读 skill/SKILL.md，再读 films/${id}/tasks.md 和 films/${id}/film.json，按 SKILL.md 的「流程 B」处理：只改每条批注锚定的元素或时间段，别的镜头、字幕、音效不动。批注提到素材时，素材在 films/${id}/media/（见 tasks.md 里的素材表和 SKILL.md 的「素材库」）。
 每处理完一条，立刻在 film.json 里把它的 status 改成 "done"，reply 写一句做了什么（编辑器会实时显示进度）。改了场景代码就运行 npx tsc --noEmit 确认没错。
 不要导出成片，不要改 src/Film.tsx、src/lib/、风格库。结束时用一两句话总结。`;
 }
@@ -55,7 +55,7 @@ export function runClaude(root, id, kind, cfg, job, opts = {}) {
   const args = ["-p", "--output-format", "stream-json", "--verbose",
     "--permission-mode", c.permissionMode || "acceptEdits",
     "--allowedTools", "Read", "Edit", "Write", "Glob", "Grep", "Skill",
-    "Bash(node studio/*)", "Bash(node studio/*:*)", "Bash(npx tsc*)", "Bash(npx tsc:*)"];
+    "Bash(node studio/*)", "Bash(node studio/*:*)", "Bash(npx tsc*)", "Bash(npx tsc:*)", "Bash(ffmpeg *)", "Bash(ffprobe *)"];
   if (c.model) args.push("--model", c.model);
   if (c.effort) args.push("--effort", c.effort);
   if (c.maxBudgetUsd) args.push("--max-budget-usd", String(c.maxBudgetUsd));

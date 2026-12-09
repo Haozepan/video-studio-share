@@ -1,7 +1,8 @@
 // 分段缓存导出：每个镜头渲成一段无声 MP4，按「输入指纹」缓存；导出时只渲指纹变了的镜头，
 // 再用 ffmpeg concat 无损拼接，配上 mix.wav。
 //
-// 指纹 = sha256( 场景文件内容 + 本片 scenes/_shared/ + 共享文件内容 + 镜头 props + 时长/帧数 + 画布/帧率/调色板 + 落在本镜头里的字幕 )
+// 指纹 = sha256( 场景文件内容 + 本片 scenes/_shared/ + 共享文件内容 + 镜头 props / media + 时长/帧数 + 画布/帧率/调色板 + 落在本镜头里的字幕
+//               + 这个镜头用到的素材的内容指纹 )
 // 共享文件：src/Film.tsx、src/lib/**、package-lock.json —— 改这些会让所有片子的所有镜头失效。
 // 本片的 films/<id>/scenes/_shared/** —— 改它会让这支片的所有镜头失效。
 // 场景代码在 films/<id>/scenes/<场景名>.tsx；没有场景（只写了描述）的镜头渲成「待制作」卡片。
@@ -11,6 +12,10 @@ import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { loadConfig } from "./config.mjs";
+import { assetsForRender, serveMedia, shotAssetDigest } from "./media.mjs";
+
+/** 渲染用的素材表：url 指向导出时临时开的本机素材服务 */
+export const renderAssets = (filmId, base) => Object.fromEntries(assetsForRender(filmId).map((a) => [a.id, { ...a, url: base + encodeURI(a.file) }]));
 
 const run = promisify(execFile);
 const sha = (x) => createHash("sha256").update(x).digest("hex");
@@ -35,7 +40,8 @@ export function planShots(root, filmId, film) {
     const sceneFile = s.scene ? path.join(root, "films", filmId, "scenes", `${s.scene}.tsx`) : null;
     const scene = sceneFile && fs.existsSync(sceneFile) ? fs.readFileSync(sceneFile) : `placeholder:${s.scene || ""}:${s.desc || ""}`;
     const caps = (film.captions || []).filter((c) => c.t < t1 && c.t + c.dur > t0).map((c) => [c.t - t0, c.dur, c.text]);
-    const key = sha([shared, sha(scene), JSON.stringify(s.props), s.scene, n, film.width, film.height, film.fps, JSON.stringify(film.palette), JSON.stringify(caps)].join("|"));
+    const media = shotAssetDigest(filmId, s, scene.toString());
+    const key = sha([shared, sha(scene), JSON.stringify(s.props), s.scene, JSON.stringify(s.media || null), media, n, film.width, film.height, film.fps, JSON.stringify(film.palette), JSON.stringify(caps)].join("|"));
     return { id: s.id, scene: s.scene, f0, f1: f0 + n - 1, frames: n, t0, t1, key };
   });
 }
@@ -73,7 +79,9 @@ export async function exportFilm(root, filmId, film, job, { concurrency = 6, onl
     const { renderMedia, selectComposition } = await import("@remotion/renderer");
     job.log("打包工程…");
     const serveUrl = await bundle({ entryPoint: path.join(root, "src/index.ts"), onProgress: () => {} });
-    const inputProps = { film, filmId, audio: "" };
+    const ms = await serveMedia(filmId);
+    try {
+    const inputProps = { film, filmId, audio: "", assets: renderAssets(filmId, ms.base) };
     const composition = await selectComposition({ serveUrl, id: "Film", inputProps });
     const totalFrames = todo.reduce((a, p) => a + p.frames, 0);
     let doneFrames = 0;
@@ -90,6 +98,7 @@ export async function exportFilm(root, filmId, film, job, { concurrency = 6, onl
       fs.renameSync(tmp, path.join(segDir, `${p.key}.mp4`));
       doneFrames += p.frames;
     }
+    } finally { ms.close(); }
   }
 
   // 3. 拼接 + 配音（视频流复制不重编码）

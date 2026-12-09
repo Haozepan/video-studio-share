@@ -6,6 +6,8 @@ import { fileURLToPath } from "node:url";
 import { bundle } from "@remotion/bundler";
 import { renderStill, selectComposition } from "@remotion/renderer";
 import { writeRegistry } from "./lib/films.mjs";
+import { renderAssets } from "./lib/export.mjs";
+import { serveMedia } from "./lib/media.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
@@ -22,7 +24,8 @@ fs.mkdirSync(outDir, { recursive: true });
 writeRegistry();
 const film = JSON.parse(fs.readFileSync(path.join(root, "films", filmId, "film.json"), "utf8"));
 const serveUrl = await bundle({ entryPoint: path.join(root, "src/index.ts"), onProgress: () => {} });
-const inputProps = { film, filmId, audio: "" };
+const ms = await serveMedia(filmId);
+const inputProps = { film, filmId, audio: "", assets: renderAssets(filmId, ms.base) };
 const composition = await selectComposition({ serveUrl, id: "Film", inputProps });
 for (const t of times) {
   const frame = Math.min(composition.durationInFrames - 1, Math.max(0, Math.round(t * film.fps)));
@@ -30,3 +33,4 @@ for (const t of times) {
   await renderStill({ composition, serveUrl, frame, output, inputProps, scale, chromiumOptions: { gl: "angle" }, overwrite: true });
   console.log(output);
 }
+ms.close();

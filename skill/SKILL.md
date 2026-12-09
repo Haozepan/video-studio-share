@@ -35,6 +35,7 @@ films/<id>/film.json        这支片的全部数据
 films/<id>/scenes/*.tsx     这支片自己的场景代码（不同的片互不影响）
 films/<id>/brief.md         制作单（编辑器生成）
 films/<id>/tasks.md         修改单：用户交给你的批注（编辑器生成）
+films/<id>/media/           素材库：用户导入的照片、视频、音频、文字稿（只读）
 ```
 
 `film.json` 的字段：
@@ -42,10 +43,10 @@ films/<id>/tasks.md         修改单：用户交给你的批注（编辑器生�
 | 字段 | 内容 |
 |---|---|
 | `brief` | 需求：`topic` 主题、`duration` 目标秒数、`ratio`、`resolution`、`fps`、`audience`、`platform`、`language`、`pace`、`narration`、`subtitles`、`music`、`sfx`、`extra` |
-| `shots` | 镜头，按顺序首尾相接：`{id, scene, dur, props, desc, status}`。`scene` 为空、`status:"todo"` 表示用户只写了描述 `desc`，还没做 |
+| `shots` | 镜头，按顺序首尾相接：`{id, scene, dur, props, desc, status, media?}`。`scene` 为空、`status:"todo"` 表示用户只写了描述 `desc`，还没做。`scene` 为空但有 `media` 表示直接放一段素材 |
 | `captions` | 底部说明字幕：`{id, t, dur, text}` |
-| `sfx` | 音效：`{id, t, kind, gain, desc}`。`kind` 为空表示用户只描述了想要的声音，由你从 `studio/audio.py` 的 `SFX` 里选或新增 |
-| `bgm` | BGM 片段：`{id, t, dur, mood, gain, desc}`。`mood` 为空同理 |
+| `sfx` | 音效：`{id, t, kind, gain, desc, media?, dur?}`。`kind` 为空表示用户只描述了想要的声音，由你从 `studio/audio.py` 的 `SFX` 里选或新增；有 `media` 就用素材的声音 |
+| `bgm` | BGM 片段：`{id, t, dur, mood, gain, desc, media?}`。`mood` 为空同理；有 `media` 就用素材 |
 | `notes` | 批注：`{id, t, t1?, text, target, scope, status, reply}`。`target` 是 `{kind,id}` 锚定的元素，或 `{kind:"range"}` 表示 `t`–`t1` 这段时间；`scope` 是 any / visual / audio / text；`status` 是 open / queued / done |
 | `styles`、`skills` | 用户选的风格编号和 skill |
 | `width`、`height`、`fps` | 由 `brief` 的比例、分辨率、帧率算出，编辑器保存时自动更新 |
@@ -59,6 +60,32 @@ films/<id>/tasks.md         修改单：用户交给你的批注（编辑器生�
 - **不要改 `src/Film.tsx` 或 `src/lib/`**。这是所有片共用的文件，一改所有镜头的缓存都失效。
 - 用户能在检查器里直接改的文字和数字放进 `props`。
 - 做完一个镜头，把它的 `status` 设为 `"done"`，保留用户写的 `desc`。
+
+## 素材库
+
+用户在编辑器左侧的「素材」面板导入照片、视频、音频和文字稿。文件复制进 `films/<id>/media/`，清单在 `films/<id>/media/index.json`：
+
+```
+{ "assets": [ { "id": "m_3fa2c1", "kind": "video", "name": "采访.mp4", "file": "m_3fa2c1.mp4",
+               "width": 1920, "height": 1080, "duration": 42.5, "fps": 30, "hasAudio": true,
+               "thumb": ".thumbs/m_3fa2c1.jpg", "note": "用户写的备注：这是什么、想怎么用" },
+             { "id": "m_9b01de", "kind": "text", "name": "口播稿.docx", "textFile": "m_9b01de.txt", "chars": 1200 } ] }
+```
+
+brief.md 和 tasks.md 会列出全部素材。**用户导入素材就是希望片子用上它们**：能用素材的地方优先用素材，`note` 里写了用法的照着做。
+
+- **文字稿**（`kind:"text"`）：读 `textFile` 的全文。它常常就是这支片的文案或分镜依据：按它切镜头、写字幕和画面里的字，不要改写用户的原话，除非用户要求。
+- **看素材**：图片直接 Read；视频先看 `thumb` 缩略图，要更多帧就用 `ffmpeg -ss <秒> -i <文件> -frames:v 1 .cache/<名字>.jpg` 抽帧后 Read。音频用 `duration` 和备注判断。
+- **镜头直接放素材**：`"scene": "", "media": {"id": "m_3fa2c1", "fit": "cover", "trim": 3.5, "volume": 1, "loop": false}`。`fit` 是 cover（铺满裁边）或 contain（完整留边）；`trim` 从素材第几秒开始；`volume` 是视频原声音量，0 是静音；`dur` 不要超过素材剩余长度，除非 `loop`。
+- **在素材上做动画**（叠字、缩放、分屏、遮罩…）：写场景，从 `../../../src/Film` 引入 `Asset` 和 `useAsset`：
+  ```tsx
+  const a = useAsset(p.photo);            // { url, width, height, duration, kind } 或 null
+  <Asset id={p.photo} fit="cover" trim={0} style={{ transform: `scale(${1 + t * 0.03})` }} />
+  ```
+  素材 id 放进镜头的 `props`（比如 `"photo": "m_3fa2c1"`），用户能在检查器里换。`<Asset>` 里的视频总是静音；要带原声，镜头上另写 `media.volume`，或者用一条 `bgm`/`sfx` 引用同一个素材。
+- **用户的音乐和音效**：`bgm` 条目写 `"media": {"id": "m_…", "trim": 0, "fadeIn": 0.5, "fadeOut": 1, "loop": true}`；`sfx` 条目写 `"media": {"id": "m_…", "trim": 0}` 和 `"dur": 秒`。`studio/audio.py` 会解码素材混进去，`gain` 照样生效。
+- 换了素材文件或改了镜头的 `media`，导出时只重渲用到它的镜头。
+- **素材只读**：不改、不移动、不删除 `media/` 里的文件和 `index.json`。需要处理过的版本（裁剪、调色、抠图）就用 ffmpeg 输出到 `.cache/` 下，跟用户确认后再让用户导入。
 
 ## 连接编辑器（「连接 Video Studio」）
 
@@ -106,4 +133,5 @@ films/<id>/tasks.md         修改单：用户交给你的批注（编辑器生�
 - 不改风格库，不重建它的索引。
 - 不删 `out/<id>/segments/` 里的缓存，除非用户要求。缓存坏了只需删掉对应镜头的那个 mp4。
 - 不删用户的草稿。编辑器里删除的草稿在 `.trash/`。
+- 不改、不删用户的素材（`films/<id>/media/`）。
 - 不覆盖用户导出过的成片。每次导出都带时间戳，`latest.mp4` 指向最近的一次。

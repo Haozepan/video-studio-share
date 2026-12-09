@@ -33,6 +33,7 @@ if (cmd === "wait") {
       console.log(`工程：${ROOT.split(path.sep).join("/")}`);
       console.log(`说明：${file}${t.total ? `（${t.total} 条批注：${t.targets.join("、")}）` : ""}`);
       if (t.note) console.log(`用户附言：${t.note}`);
+      try { const n = JSON.parse(fs.readFileSync(path.join(ROOT, "films", t.film, "media", "index.json"), "utf8")).assets.length; if (n) console.log(`素材库：films/${t.film}/media/（${n} 个素材，清单在说明文件里；文字稿要读全文，用法见 skill 的「素材库」）`); } catch {}
       console.log("");
       console.log(t.kind === "brief"
         ? "按 video-studio skill 的「流程 A」做。"

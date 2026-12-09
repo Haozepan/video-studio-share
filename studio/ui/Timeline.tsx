@@ -1,5 +1,6 @@
 import React, { useRef } from "react";
-import { label, MOODS, noteStatus, SFX_KINDS } from "./api";
+import { label, MediaAsset, mediaUrl, MOODS, noteStatus, SFX_KINDS } from "./api";
+import { DRAG_TYPE } from "./Media";
 
 /* 剪映式分轨时间线：画面（镜头）/ 字幕 / 音效 / BGM / 批注 五条轨。
    · 镜头块：拖右边缘改时长（后面的镜头顺延）；没做的镜头是虚线框，显示描述
@@ -18,11 +19,15 @@ const TRACKS = [
 const listOf = (f: any, k: string) => (k === "shot" ? f.shots : k === "caption" ? f.captions : k === "sfx" ? f.sfx : k === "bgm" ? f.bgm : (f.notes ||= []));
 
 export const Timeline: React.FC<{
-  film: any; duration: number; time: number; pps: number; sel: Sel; cached: Record<string, boolean>; wave?: { bgm?: number[]; sfx?: number[] };
+  film: any; filmId?: string; duration: number; time: number; pps: number; sel: Sel; cached: Record<string, boolean>; wave?: { bgm?: number[]; sfx?: number[] };
+  assets?: MediaAsset[]; onDropAsset?: (assetId: string, kind: "shot" | "bgm" | "sfx", t: number) => void;
   onSeek: (t: number) => void; onSelect: (s: Sel) => void; onChange: (mut: (f: any) => void, merge?: string) => void;
-}> = ({ film, duration, time, pps, sel, cached, wave, onSeek, onSelect, onChange }) => {
+}> = ({ film, filmId = "", duration, time, pps, sel, cached, wave, assets = [], onDropAsset, onSeek, onSelect, onChange }) => {
   const lane = useRef<HTMLDivElement>(null);
   const LABEL = 76, W = Math.max(800, (duration + 4) * pps);
+  const [dropOn, setDropOn] = React.useState<string | null>(null);
+  const tOfAny = (clientX: number) => { const r = lane.current!.getBoundingClientRect(); return Math.max(0, (clientX - r.left - LABEL + lane.current!.scrollLeft) / pps); };
+  const assetOf = (mid?: string) => assets.find((a) => a.id === mid);
   const tOf = (clientX: number) => { const r = lane.current!.getBoundingClientRect(); return Math.max(0, Math.min(duration, (clientX - r.left - LABEL + lane.current!.scrollLeft) / pps)); };
   const snap = (t: number) => Math.round(t * film.fps) / film.fps;
 
@@ -68,19 +73,24 @@ export const Timeline: React.FC<{
       {TRACKS.map((tr) => {
         const items = tr.kind === "shot" ? shots : listOf(film, tr.kind);
         return (
-          <div className={"track t-" + tr.kind} key={tr.kind} style={{ width: W + LABEL }}>
+          <div className={"track t-" + tr.kind + (dropOn === tr.kind ? " drop" : "")} key={tr.kind} style={{ width: W + LABEL }}
+            onDragOver={(e) => { if (!onDropAsset || !e.dataTransfer.types.includes(DRAG_TYPE) || !["shot", "bgm", "sfx"].includes(tr.kind)) return; e.preventDefault(); e.dataTransfer.dropEffect = "copy"; setDropOn(tr.kind); }}
+            onDragLeave={() => setDropOn((d) => (d === tr.kind ? null : d))}
+            onDrop={(e) => { const aid = e.dataTransfer.getData(DRAG_TYPE); setDropOn(null); if (!aid || !onDropAsset) return; e.preventDefault(); onDropAsset(aid, tr.kind as any, Math.round(tOfAny(e.clientX) * film.fps) / film.fps); }}>
             <div className="tlabel" style={{ borderColor: tr.color }}>{tr.name}<span className="cnt">{items.length || ""}</span></div>
             <div className="lane">
               {tr.kind === "bgm" && <Wave peaks={wave?.bgm} color={tr.color} />}
               {tr.kind === "sfx" && <Wave peaks={wave?.sfx} color={tr.color} />}
-              {!items.length && <span className="lane-empty">{({ shot: "点「＋镜头」描述第一个镜头", caption: "＋字幕", sfx: "＋音效", bgm: "＋BGM", note: "选中元素后在检查器里写批注，或点「＋批注」框一段时间" } as any)[tr.kind]}</span>}
+              {!items.length && <span className="lane-empty">{({ shot: "点「＋镜头」描述第一个镜头，或把素材拖到这里", bgm0: "", caption: "＋字幕", sfx: "＋音效", bgm: "＋BGM", note: "选中元素后在检查器里写批注，或点「＋批注」框一段时间" } as any)[tr.kind]}</span>}
               {items.map((it: any) => {
                 const isSel = sel?.kind === tr.kind && sel.id === it.id;
                 const range = tr.kind === "note" && it.t1 != null;
-                const dur = tr.kind === "sfx" ? 0.3 : range ? it.t1 - it.t : tr.kind === "note" ? 0.14 : it.dur;
-                const todo = tr.kind === "shot" && !it.scene;
+                const ma = it.media?.id ? assetOf(it.media.id) : undefined;
+                const dur = tr.kind === "sfx" ? (it.media?.id ? it.dur || ma?.duration || 0.3 : 0.3) : range ? it.t1 - it.t : tr.kind === "note" ? 0.14 : it.dur;
+                const todo = tr.kind === "shot" && !it.scene && !it.media?.id;
                 const st = tr.kind === "note" ? noteStatus(it) : "";
-                const lbl = tr.kind === "shot" ? (it.desc || "（未描述）") : tr.kind === "caption" ? it.text : tr.kind === "sfx" ? label(SFX_KINDS, it.kind) : tr.kind === "bgm" ? label(MOODS, it.mood) : (st === "done" ? "✓ " : st === "queued" ? "⧗ " : "✎ ") + it.text;
+                const mlbl = it.media?.id ? "▣ " + (ma?.name || it.media.id + "（已移出）") : "";
+                const lbl = tr.kind === "shot" ? (!it.scene && mlbl ? mlbl : it.desc || "（未描述）") : tr.kind === "caption" ? it.text : tr.kind === "sfx" ? mlbl || label(SFX_KINDS, it.kind) : tr.kind === "bgm" ? mlbl || label(MOODS, it.mood) : (st === "done" ? "✓ " : st === "queued" ? "⧗ " : "✎ ") + it.text;
                 const canMove = tr.kind !== "shot", canResize = tr.kind === "shot" || tr.kind === "caption" || tr.kind === "bgm" || range;
                 return (
                   <div key={it.id} className={"blk " + tr.kind + (range ? " range" : "") + (isSel ? " sel" : "") + (todo ? " todo" : "") + (st ? " " + st : "")}
@@ -89,6 +99,7 @@ export const Timeline: React.FC<{
                     onPointerDown={(e) => canMove ? drag(e, tr.kind, it.id, "move") : (e.stopPropagation(), onSelect({ kind: tr.kind as any, id: it.id }))}>
                     {tr.kind === "shot" && <i className={todo ? "c todo" : cached[it.id] ? "c ok" : "c dirty"}>{todo ? "✎" : cached[it.id] ? "✓" : "●"}</i>}
                     {tr.kind === "shot" && <b className="sid">{it.id}</b>}
+                    {tr.kind === "shot" && ma?.thumb && ma.kind !== "audio" ? <img className="bthumb" src={mediaUrl(filmId, ma.thumb)} draggable={false} /> : null}
                     {(tr.kind !== "note" || range) && <span>{lbl}</span>}
                     {canResize && <b className="h" onPointerDown={(e) => drag(e, tr.kind, it.id, "resize")} />}
                   </div>
