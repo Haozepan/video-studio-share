@@ -8,7 +8,8 @@
 //   GET  /api/status/<id>            各镜头缓存状态
 //   GET  /api/scenes/<id>            这支片已有的场景名
 //   POST /api/audio/<id>             重新合成声音（几秒）
-//   POST /api/export/<id>            分段缓存导出（后台任务）；GET /api/job；POST /api/job/cancel
+//   POST /api/export/<id>            分段缓存导出（后台任务，可带 outDir 另存一份）；GET /api/job；POST /api/job/cancel
+//   POST /api/pick-folder            弹出系统「选择文件夹」窗口；POST /api/reveal 在资源管理器里显示文件
 //   POST /api/brief/<id>             写制作单 brief.md；POST /api/tasks/<id> 写修改单 tasks.md
 //   POST /api/claude/<id> {kind:"tasks"|"brief"}  在后台调用 Claude Code 处理批注 / 按制作单做；GET /api/claude 进度；POST /api/claude/cancel
 //   GET  /api/live/<id>              实时预览：场景代码一变就重新打包这支片的场景（编辑器热替换），并报告 film.json 是否变了
@@ -16,8 +17,16 @@
 //   GET  /api/desktop/next           desktop.mjs wait 轮询：取走排队的任务（同时报告「有 Claude 在等」）
 //   POST /api/desktop/report         desktop.mjs step/done/fail 报告进度
 //   GET  /api/desktop                编辑器查看：有没有 Claude 在等、最近一次心跳
+//   GET  /api/desktop/link           打开 Claude Desktop 的深链（claude://code/new，预填「连接 Video Studio」）
+//   POST /api/skills/tag {id, video} 手动给 skill 打 / 取消「视频」标签（存在 studio/prefs.json 的 videoSkills）
 //   GET/POST /api/prefs              用户偏好：预选风格、预选 skill（studio/prefs.json，不进 git）
-//   GET  /api/library, /api/skills   风格库与 skill 列表（只读）
+//   GET  /api/library, /api/skills   风格库（原库 + 自己加的，减去隐藏的）与 skill 列表
+//   GET  /api/motions                动效库：<名称>.md + <名称>.mp4（/motion/<文件> 播放，/motion-thumb/<名称>.jpg 缩略图）
+//   POST /api/library/upload?kind=video|image&name=   先传大文件到暂存区，返回 {token}
+//   POST /api/motions/add {name?, md, video, replace?} / delete {name}    增删动效（删除进 .trash/motions）
+//   POST /api/styles/add {md, image?, group?, id?} / delete {id} / unhide {id}
+//        新加的风格写进 userStyles（原风格库只读）；删除原库的风格只是隐藏，删除自己加的进 .trash/styles
+//   POST /api/motions/suggest {text | film}   按口播稿给每段推荐动效（motion-matcher skill 的脚本）
 //   素材库（films/<id>/media/）：
 //   GET  /api/media/<id>                         素材清单（含用到它的地方）
 //   POST /api/media/<id>/upload?name=<文件名>     上传一个文件（请求体就是文件内容，复制进素材库）
@@ -33,7 +42,8 @@ import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { cacheStatus, exportFilm } from "./lib/export.mjs";
-import { listSkills, listStyles, styleImage, VIDEO_SKILLS } from "./lib/library.mjs";
+import { listAllStyles, listMotions, listSkills, motionVideo, safeMotionName, styleImage, VIDEO_SKILLS } from "./lib/library.mjs";
+import { addMotion, addStyle, checkUploadExt, deleteMotion, deleteStyle, stagingPath, thumbPath } from "./lib/libedit.mjs";
 import { loadConfig, ROOT } from "./lib/config.mjs";
 import { blankFilm, filmDir, filmPath, filmScenes, listFilms, readFilm, safeId, sizeFor, writeFilm, writeRegistry } from "./lib/films.mjs";
 import { writeBrief, writeTasks } from "./lib/brief.mjs";
@@ -42,6 +52,27 @@ import { liveStatus, stopLive } from "./lib/live.mjs";
 import { addFile, addText, editAsset, getAsset, kindOf, listAssets, MEDIA_MIME, mediaDir, removeAsset, resumeProxies, usagesOf } from "./lib/media.mjs";
 
 const run = promisify(execFile);
+// 系统自带的「选择文件夹」窗口。返回选中的路径；取消返回 null
+async function pickFolder(start) {
+  if (process.platform === "win32") {
+    const ps = [
+      "Add-Type -AssemblyName System.Windows.Forms",
+      "$f = New-Object System.Windows.Forms.FolderBrowserDialog",
+      "$f.Description = '选择导出视频的保存位置'", "$f.ShowNewFolderButton = $true",
+      start ? `$f.SelectedPath = '${start.replace(/'/g, "''")}'` : "",
+      "$o = New-Object System.Windows.Forms.Form -Property @{TopMost=$true; ShowInTaskbar=$false; WindowState='Minimized'}",
+      "if ($f.ShowDialog($o) -eq 'OK') { [Console]::OutputEncoding = [Text.Encoding]::UTF8; Write-Output $f.SelectedPath }",
+    ].filter(Boolean).join("; ");
+    const { stdout } = await run("powershell.exe", ["-NoProfile", "-STA", "-Command", ps], { encoding: "utf8", windowsHide: false, timeout: 10 * 60 * 1000 });
+    return stdout.trim() || null;
+  }
+  if (process.platform === "darwin") {
+    try { const { stdout } = await run("osascript", ["-e", `POSIX path of (choose folder with prompt "选择导出视频的保存位置"${start ? ` default location POSIX file "${start.replace(/"/g, '\\"')}"` : ""})`]); return stdout.trim().replace(/\/$/, "") || null; }
+    catch (e) { if (String(e.stderr || "").includes("-128")) return null; throw e; }
+  }
+  try { const { stdout } = await run("zenity", ["--file-selection", "--directory", "--title=选择导出视频的保存位置", ...(start ? [`--filename=${start}/`] : [])]); return stdout.trim() || null; }
+  catch (e) { if (e.code === 1) return null; throw e; }
+}
 const root = ROOT;
 const cfg = loadConfig();
 const tmp = path.join(root, ".cache", "tmp"); fs.mkdirSync(tmp, { recursive: true });
@@ -51,8 +82,10 @@ writeRegistry();
 
 
 const PREFS = path.join(root, "studio", "prefs.json");
-const readPrefs = () => { try { return JSON.parse(fs.readFileSync(PREFS, "utf8")); } catch { return { styles: [], skills: [] }; } };
-const writePrefs = (p) => { const o = { ...readPrefs(), ...p }; fs.writeFileSync(PREFS, JSON.stringify({ styles: o.styles || [], skills: o.skills || [], worker: o.worker || { via: "desktop", model: "", effort: "" } }, null, 2) + "\n"); };
+const readPrefs = () => { try { return { motions: [], ...JSON.parse(fs.readFileSync(PREFS, "utf8")) }; } catch { return { styles: [], skills: [], motions: [] }; } };
+const writePrefs = (p) => { const o = { ...readPrefs(), ...p }; fs.writeFileSync(PREFS, JSON.stringify({ styles: o.styles || [], skills: o.skills || [], motions: o.motions || [], worker: o.worker || { via: "desktop", model: "", effort: "" }, ...(Array.isArray(o.videoSkills) ? { videoSkills: o.videoSkills } : {}), ...(Array.isArray(o.hiddenStyles) && o.hiddenStyles.length ? { hiddenStyles: o.hiddenStyles } : {}) }, null, 2) + "\n"); };
+/** 哪些 skill 打了「视频」标签：用户手动标过就用用户的，否则用内置默认 */
+const videoSkillIds = () => { const v = readPrefs().videoSkills; return Array.isArray(v) ? v : VIDEO_SKILLS; };
 
 const MIME = { ...MEDIA_MIME, ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".wav": "audio/wav", ".mp4": "video/mp4", ".jpg": "image/jpeg", ".png": "image/png", ".svg": "image/svg+xml", ".ico": "image/x-icon", ".woff2": "font/woff2", ".woff": "font/woff", ".map": "application/json" };
 const send = (res, code, data) => { res.writeHead(code, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" }); res.end(JSON.stringify(data)); };
@@ -67,6 +100,29 @@ function serveFile(req, res, file) {
   fs.createReadStream(file, { start, end }).pipe(res);
 }
 const inside = (base, p) => { const r = path.resolve(base, p); if (!r.startsWith(path.resolve(base) + path.sep)) throw new Error("路径越界"); return r; };
+/** 按口播稿给每段推荐动效：调用 motion-matcher skill 的脚本（只读动效库）。
+ *  {text} 直接给稿子；{film} 用这支片素材库里的文字稿，没有就用镜头描述和主题。 */
+async function suggestMotions(b) {
+  const script = path.join(cfg.skillsDir || "", "motion-matcher", "scripts", "match_motions.py");
+  if (!fs.existsSync(script)) throw new Error(`没找到 motion-matcher skill：${script}`);
+  if (!cfg.motionLibrary) throw new Error("还没配置动效库");
+  let text = String(b.text || "").trim(), source = "粘贴的口播稿";
+  if (!text && b.film) {
+    const id = safeId(b.film), film = readFilm(id);
+    const t = listAssets(id).filter((a) => a.kind === "text").sort((x, y) => (/口播|文稿|稿/.test(y.name) - /口播|文稿|稿/.test(x.name)) || (y.chars || 0) - (x.chars || 0))[0];
+    if (t?.textFile) { text = fs.readFileSync(path.join(mediaDir(id), t.textFile), "utf8"); source = `素材「${t.name}」`; }
+    else if (film.shots.some((s) => s.desc)) { text = film.shots.map((s) => s.desc || "").filter(Boolean).join("\n\n"); source = "镜头描述"; }
+    else { text = film.brief?.topic || ""; source = "制作单的主题"; }
+  }
+  if (!text) throw new Error("没有口播稿：粘贴一段文字，或者先在素材库里导入文字稿");
+  const f = path.join(tmp, `motion-suggest-${Date.now()}.txt`);
+  fs.writeFileSync(f, text);
+  try {
+    const { stdout } = await run(cfg.python, ["-X", "utf8", script, "match", f, "--json", "--top", "3", "--root", cfg.motionLibrary], { maxBuffer: 32 << 20 });
+    const r = JSON.parse(stdout);
+    return { source, segments: r.segments.map((s) => ({ index: s.index, title: s.title, text: s.text.slice(0, 200), seconds: s.seconds, needs: s.needs, strength: s.strength, fallback: s.fallback, candidates: s.candidates.map((c) => ({ name: c.name, why: c.why, score: c.score, confidence: c.confidence })) , creative: s.creative ? { name: s.creative.name, angle: s.creative.angle, borrow: s.creative.borrow } : null })) };
+  } finally { fs.rmSync(f, { force: true }); }
+}
 /** 从标题生成一个不重复的 id */
 function newId(title) {
   const base = (title || "film").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 32) || "film";
@@ -100,6 +156,24 @@ const server = http.createServer(async (req, res) => {
     if (p.startsWith("/library/")) {
       const [, , g, f] = p.split("/"); const file = styleImage(cfg.styleLibrary, g, f);
       return file ? serveFile(req, res, file) : send(res, 404, { error: "无图" });
+    }
+    if (p.startsWith("/library-user/")) {
+      const [, , g, f] = p.split("/"); const file = cfg.userStyles && styleImage(cfg.userStyles, g, f);
+      return file ? serveFile(req, res, file) : send(res, 404, { error: "无图" });
+    }
+    if (p.startsWith("/motion/") && cfg.motionLibrary) {
+      const f = path.basename(p.slice(8)); if (!/\.(mp4|mov|webm)$/i.test(f)) return send(res, 404, { error: "Not found" });
+      return serveFile(req, res, inside(cfg.motionLibrary, f));
+    }
+    if (p.startsWith("/motion-thumb/") && cfg.motionLibrary) {
+      const name = safeMotionName(p.slice(14).replace(/\.jpg$/i, "")), th = thumbPath(root, name), v = motionVideo(cfg.motionLibrary, name);
+      if (!v) return send(res, 404, { error: "没有参考视频" });
+      if (!fs.existsSync(th)) {
+        fs.mkdirSync(path.dirname(th), { recursive: true });
+        try { await run("ffmpeg", ["-v", "error", "-y", "-ss", "2", "-i", v, "-frames:v", "1", "-vf", "scale=400:-2", th]); }
+        catch { try { await run("ffmpeg", ["-v", "error", "-y", "-i", v, "-frames:v", "1", "-vf", "scale=400:-2", th]); } catch { return send(res, 404, { error: "抽不出缩略图" }); } }
+      }
+      return serveFile(req, res, th);
     }
     let m;
     if ((m = /^\/api\/live\/([^/]+)$/.exec(p))) return send(res, 200, liveStatus(root, safeId(m[1])));
@@ -150,7 +224,7 @@ const server = http.createServer(async (req, res) => {
       const id = b.id ? safeId(b.id) : newId(b.title);
       if (fs.existsSync(filmPath(id))) throw new Error("同名草稿已存在");
       writeFilm(id, blankFilm({ title: b.title || "未命名", ratio: b.ratio, resolution: b.resolution, fps: +b.fps || 30, duration: +b.duration || 60, topic: b.topic || "",
-        styles: b.styles ?? prefs.styles, skills: b.skills ?? prefs.skills }));
+        styles: b.styles ?? prefs.styles, skills: b.skills ?? prefs.skills, motions: b.motions ?? prefs.motions }));
       return send(res, 200, { id });
     }
     if ((m = /^\/api\/films\/([^/]+)\/(rename|duplicate|delete)$/.exec(p)) && req.method === "POST") {
@@ -194,15 +268,31 @@ const server = http.createServer(async (req, res) => {
     if ((m = /^\/api\/export\/([^/]+)$/.exec(p)) && req.method === "POST") {
       if (job && job.status === "running") return send(res, 409, { error: "已有导出任务在跑", job: publicJob(job) });
       const id = safeId(m[1]), b = await body(req);
+      let outDir = null;
+      if (b.outDir) { outDir = path.resolve(String(b.outDir)); try { fs.mkdirSync(outDir, { recursive: true }); fs.accessSync(outDir, fs.constants.W_OK); } catch { return send(res, 400, { error: `导出位置不能写入：${outDir}` }); } }
       writeRegistry();
       job = { id: Date.now().toString(36), film: id, status: "running", phase: "准备", p: 0, lines: [], result: null, error: null, cancelled: false };
       const j = job;
       const api = { log: (s) => j.lines.push(s), progress: (x) => { j.p = x; }, get cancelled() { return j.cancelled; }, set phase(v) { j.phase = v; }, get phase() { return j.phase; } };
       send(res, 202, publicJob(j));
-      exportFilm(root, id, readFilm(id), api, { concurrency: cfg.concurrency, onlyShots: b.only || null })
+      exportFilm(root, id, readFilm(id), api, { concurrency: cfg.concurrency, onlyShots: b.only || null, outDir })
         .then((r) => { j.result = { ...r, url: "/" + r.file }; j.status = "done"; j.phase = "完成"; })
         .catch((e) => { j.error = String(e.message || e); j.status = j.cancelled ? "cancelled" : "failed"; j.phase = j.cancelled ? "已取消" : "失败"; });
       return;
+    }
+    if (p === "/api/pick-folder" && req.method === "POST") {
+      const b = await body(req); const start = b.start && fs.existsSync(b.start) ? path.resolve(b.start) : "";
+      try { const dir = await pickFolder(start); return send(res, 200, { dir }); }
+      catch (e) { return send(res, 500, { error: "打不开选择文件夹的窗口：" + String(e.message || e).slice(0, 200) }); }
+    }
+    if (p === "/api/reveal" && req.method === "POST") {
+      const b = await body(req); const f = b.path && path.resolve(String(b.path));
+      if (!f || !fs.existsSync(f)) return send(res, 404, { error: "文件不存在" });
+      const isDir = fs.statSync(f).isDirectory();
+      if (process.platform === "win32") execFile("explorer.exe", isDir ? [f] : ["/select,", f]);
+      else if (process.platform === "darwin") execFile("open", isDir ? [f] : ["-R", f]);
+      else execFile("xdg-open", [isDir ? f : path.dirname(f)]);
+      return send(res, 200, { ok: true });
     }
     if (p === "/api/job") return send(res, 200, { job: publicJob(job) });
     if (p === "/api/job/cancel" && req.method === "POST") { if (job) job.cancelled = true; return send(res, 200, { ok: true }); }
@@ -264,10 +354,52 @@ const server = http.createServer(async (req, res) => {
     }
     if (p === "/api/prefs" && req.method === "GET") return send(res, 200, readPrefs());
     if (p === "/api/prefs" && req.method === "POST") { writePrefs(await body(req)); return send(res, 200, readPrefs()); }
-    if (p === "/api/library") return send(res, 200, listStyles(cfg.styleLibrary));
+    // 手动给 skill 打 / 取消「视频」标签：{id, video}
+    if (p === "/api/skills/tag" && req.method === "POST") {
+      const b = await body(req); if (typeof b.id !== "string" || !b.id) return send(res, 400, { error: "缺少 id" });
+      const cur = new Set(videoSkillIds()); b.video ? cur.add(b.id) : cur.delete(b.id);
+      writePrefs({ videoSkills: [...cur].sort() }); return send(res, 200, { ok: true, videoSkills: videoSkillIds() });
+    }
+    // 打开 Claude Desktop 的 Code 页，预填「连接 Video Studio」并带上工程目录（claude://code/new）
+    if (p === "/api/desktop/link") return send(res, 200, { url: `claude://code/new?q=${encodeURIComponent("连接 Video Studio")}&folder=${encodeURIComponent(root)}`, root });
+    if (p === "/api/library") return send(res, 200, { ...listAllStyles(cfg.styleLibrary, cfg.userStyles, readPrefs().hiddenStyles || []), userStyles: cfg.userStyles });
+    // ---- 风格库 / 动效库的增删。先把视频或图片传到暂存区拿到 token，再连同 md 一起提交
+    if (p === "/api/library/upload" && req.method === "POST") {
+      const kind = url.searchParams.get("kind") === "video" ? "video" : "image";
+      let ext; try { ext = checkUploadExt(kind, String(url.searchParams.get("name") || "")); } catch (e) { req.resume(); throw e; }
+      const token = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`, f = stagingPath(root, token, ext);
+      fs.mkdirSync(path.dirname(f), { recursive: true });
+      await new Promise((resolve, reject) => { const w = fs.createWriteStream(f); req.pipe(w); w.on("finish", resolve); w.on("error", reject); req.on("error", reject); });
+      return send(res, 200, { token, size: fs.statSync(f).size });
+    }
+    if (p === "/api/motions") return send(res, 200, { ...listMotions(cfg.motionLibrary), root: cfg.motionLibrary || "" });
+    if (p === "/api/motions/add" && req.method === "POST") return send(res, 200, addMotion(root, cfg, await body(req)));
+    if (p === "/api/motions/delete" && req.method === "POST") {
+      const b = await body(req), r = deleteMotion(root, cfg, b.name), prefs = readPrefs();
+      writePrefs({ motions: (prefs.motions || []).filter((x) => x !== b.name) });
+      return send(res, 200, r);
+    }
+    if (p === "/api/motions/suggest" && req.method === "POST") return send(res, 200, await suggestMotions(await body(req)));
+    if (p === "/api/styles/add" && req.method === "POST") {
+      const r = addStyle(root, cfg, readPrefs(), await body(req));
+      if (r.image && !/\.jpg$/i.test(r.image)) {   // 列表只认 .jpg，其他格式转一份 jpg；原图是暂存区传来的副本
+        const jpg = r.image.replace(/\.[^.]+$/, ".jpg");
+        try { await run("ffmpeg", ["-v", "error", "-y", "-i", r.image, "-q:v", "3", jpg]); fs.rmSync(r.image, { force: true }); } catch { r.warning = "示意图转 jpg 失败，列表里会没有图"; }
+      }
+      return send(res, 200, r);
+    }
+    if (p === "/api/styles/delete" && req.method === "POST") {
+      const b = await body(req), prefs = readPrefs(), r = deleteStyle(root, cfg, prefs, b.id), id = String(b.id).toUpperCase();
+      writePrefs({ styles: (prefs.styles || []).filter((x) => x !== id), ...(r.hiddenStyles ? { hiddenStyles: r.hiddenStyles } : {}) });
+      return send(res, 200, r);
+    }
+    if (p === "/api/styles/unhide" && req.method === "POST") {
+      const b = await body(req); writePrefs({ hiddenStyles: (readPrefs().hiddenStyles || []).filter((x) => x !== String(b.id).toUpperCase()) });
+      return send(res, 200, { ok: true });
+    }
     if (p === "/api/skills") {
       const all = listSkills(cfg.skillsDir);
-      return send(res, 200, { skillsDir: cfg.skillsDir, skills: all.map((s) => ({ ...s, video: VIDEO_SKILLS.includes(s.id) })).sort((a, b) => (b.video - a.video) || a.id.localeCompare(b.id)) });
+      return send(res, 200, { skillsDir: cfg.skillsDir, skills: all.map((s) => ({ ...s, video: videoSkillIds().includes(s.id) })).sort((a, b) => (b.video - a.video) || a.id.localeCompare(b.id)) });
     }
     if ((m = /^\/api\/(brief|tasks)\/([^/]+)$/.exec(p)) && req.method === "POST") {
       const id = safeId(m[2]), b = await body(req);

@@ -56,7 +56,7 @@ export function cacheStatus(root, filmId, film) {
  * 导出整片。job：{ log(msg), progress(0..1), cancelled }
  * 返回 { file, rendered: [shotId], reused: [shotId], seconds }
  */
-export async function exportFilm(root, filmId, film, job, { concurrency = 6, onlyShots = null } = {}) {
+export async function exportFilm(root, filmId, film, job, { concurrency = 6, onlyShots = null, outDir = null } = {}) {
   const t0 = Date.now();
   const out = path.join(root, "out", filmId), segDir = path.join(out, "segments");
   fs.mkdirSync(segDir, { recursive: true });
@@ -113,8 +113,17 @@ export async function exportFilm(root, filmId, film, job, { concurrency = 6, onl
   fs.copyFileSync(file, path.join(out, "latest.mp4"));
   // 草稿缩略图：取成片 1/3 处一帧
   try { await run("ffmpeg", ["-v", "error", "-y", "-ss", String((plan.at(-1).t1 / 3).toFixed(2)), "-i", file, "-frames:v", "1", "-vf", "scale=480:-2", path.join(out, "thumb.jpg")]); } catch {}
+  // 用户选了导出位置：再复制一份过去（工程里的 out/ 照样保留，缓存和「打开成片」都用它）
+  let saved = null;
+  if (outDir) {
+    fs.mkdirSync(outDir, { recursive: true });
+    const base = (film.title || filmId).replace(/[\\/:*?"<>|]+/g, "_").trim() || filmId;
+    saved = path.join(outDir, `${base}_${stamp}.mp4`);
+    fs.copyFileSync(file, saved);
+    job.log(`已保存到：${saved}`);
+  }
   job.progress(1);
   const seconds = (Date.now() - t0) / 1000;
   job.log(`完成：${path.basename(file)}（${seconds.toFixed(1)} 秒）`);
-  return { file: path.relative(root, file).replace(/\\/g, "/"), rendered: todo.map((p) => p.id), reused, seconds };
+  return { file: path.relative(root, file).replace(/\\/g, "/"), saved, rendered: todo.map((p) => p.id), reused, seconds };
 }

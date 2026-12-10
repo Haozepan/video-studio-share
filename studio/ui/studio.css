@@ -207,3 +207,44 @@ button.danger { color: var(--red); }
 .track.drop .lane { background: rgba(246,211,146,.10); outline: 1px dashed var(--acc); outline-offset: -2px; }
 .blk .bthumb { height: 26px; border-radius: 3px; margin-right: 2px; flex: none; }
 @media (max-width: 1280px) { .app > main { grid-template-columns: 240px 1fr 340px; } }
+/* skill 手动打「视频」标签 */
+.tag-btn { margin-left: 6px; font-size: 10px; line-height: 16px; padding: 0 6px; border-radius: 4px; border: 1px dashed var(--line); background: transparent; color: var(--mute); cursor: pointer; }
+.tag-btn:hover { border-color: var(--acc); color: var(--acc); }
+.tag-btn.on { border: 1px solid var(--acc); background: var(--acc); color: #111; }
+/* 连接 Claude Desktop */
+.desk-connect { display:flex; flex-wrap: wrap; align-items:center; gap: 8px; margin-bottom: 8px; }
+.desk-connect .desk-ok { display:inline-flex; align-items:center; gap: 6px; color: #4cd06a; font-weight: 600; font-size: 13px; }
+.desk-connect a { color: var(--acc); cursor: pointer; margin-left: 4px; }
+
+/* 动效库 / 风格库增删 */
+.m-thumb { position: relative; width: 100%; aspect-ratio: 16/9; background: #000; overflow: hidden; }
+.m-thumb img, .m-thumb video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
+.m-thumb .noimg { height: 100%; }
+.m-play { position: absolute; left: 6px; bottom: 5px; font-style: normal; font-size: 10px; color: #fff; background: rgba(0,0,0,.55); padding: 1px 5px; border-radius: 3px; pointer-events: none; }
+.card { position: relative; }
+.m-info { position: absolute; top: 4px; right: 4px; padding: 0 6px; height: 22px; line-height: 20px; font-size: 12px; background: rgba(0,0,0,.6); border: 1px solid rgba(255,255,255,.2); color: #fff; border-radius: 11px; z-index: 2; }
+.m-info.del { opacity: 0; } .card:hover .m-info.del { opacity: 1; } .m-info.del:hover { background: var(--red); }
+.pick-n { z-index: 2; }
+.user-tag { margin-left: 6px; font-size: 10px; color: #111; background: var(--acc); padding: 0 4px; border-radius: 3px; }
+.grid.compact { max-height: 60vh; overflow: auto; }
+.wide-modal { width: 900px; max-height: 90vh; overflow: auto; }
+.m-video { width: 100%; max-height: 52vh; background: #000; border-radius: 8px; }
+.m-text { white-space: pre-wrap; font-size: 13px; line-height: 1.6; color: var(--text); margin: 4px 0 10px; }
+.m-md { width: 100%; min-height: 140px; font-family: "JetBrains Mono", monospace; font-size: 12px; }
+.chk { display: flex; gap: 6px; align-items: center; font-size: 13px; margin: 6px 0; }
+.modal-actions .grow { flex: 1; } button.danger { color: var(--red); }
+.suggest textarea { width: 100%; min-height: 90px; }
+.sug-list { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; }
+.sug { background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+.sug-t { margin: 3px 0; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.sug-c { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.sug-c .chip { cursor: pointer; }
+.sug-box { margin: 6px 0 12px; } .sug-box summary { cursor: pointer; color: var(--acc); }
+.shot-motions { margin: 8px 0; } .shot-motions .row { flex-wrap: wrap; align-items: center; gap: 6px; }
+
+.exportdir { margin: 10px 0; display: flex; flex-direction: column; gap: 4px; }
+.exportdir .row { display: flex; gap: 6px; }
+.exportdir input { flex: 1; min-width: 0; font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
+.exportdir .row button { flex-shrink: 0; }
+button.link { background: none; border: 0; padding: 0 2px; color: inherit; text-decoration: underline; cursor: pointer; }
+.mono { font-family: ui-monospace, Consolas, monospace; word-break: break-all; }

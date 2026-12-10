@@ -31,6 +31,17 @@ export const Timeline: React.FC<{
   const tOf = (clientX: number) => { const r = lane.current!.getBoundingClientRect(); return Math.max(0, Math.min(duration, (clientX - r.left - LABEL + lane.current!.scrollLeft) / pps)); };
   const snap = (t: number) => Math.round(t * film.fps) / film.fps;
 
+  // 跟随播放头：只有播放头「本来在画面里、这一步跑出去了」才翻页。
+  // 用户自己把视图滚开（播放头已经不在画面里）就不再拉回，直到点时间线或播放头重新进入画面。
+  const prevX = useRef<number | null>(null);
+  React.useEffect(() => {
+    const el = lane.current; if (!el) return;
+    const x = LABEL + time * pps, left = el.scrollLeft + LABEL, right = el.scrollLeft + el.clientWidth - 40;
+    const px = prevX.current; prevX.current = x;
+    const wasIn = px != null && px >= left && px <= right;
+    if (wasIn && (x > right || x < left)) el.scrollLeft = Math.max(0, x - LABEL - 40);
+  }, [time, pps]);
+
   const drag = (e: React.PointerEvent, kind: string, id: string, mode: "move" | "resize") => {
     e.stopPropagation(); e.preventDefault(); onSelect({ kind: kind as any, id });
     const x0 = e.clientX, key = `${kind}:${id}:${mode}:${Date.now()}`;
@@ -65,7 +76,12 @@ export const Timeline: React.FC<{
   ) : null;
 
   return (
-    <div className="timeline" ref={lane} onPointerDown={(e) => { if ((e.target as HTMLElement).closest(".blk,.tlabel")) return; onSeek(tOf(e.clientX)); onSelect(null); }}>
+    <div className="timeline" ref={lane} onPointerDown={(e) => {
+      if ((e.target as HTMLElement).closest(".blk,.tlabel")) return;
+      // 点在滚动条上：只滚动，不移动播放头
+      const el = lane.current!, r = el.getBoundingClientRect();
+      if (e.clientY - r.top >= el.clientTop + el.clientHeight || e.clientX - r.left >= el.clientLeft + el.clientWidth) return;
+      onSeek(tOf(e.clientX)); onSelect(null); }}>
       <div className="ruler" style={{ width: W + LABEL }}>
         {ticks.map((t) => <span key={t} style={{ left: LABEL + t * pps }}>{t % 1 === 0 ? `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}` : ""}</span>)}
         <span className="end" style={{ left: LABEL + duration * pps }} />

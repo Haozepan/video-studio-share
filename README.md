@@ -67,7 +67,9 @@ node studio/launch.mjs --stop
 | 项 | 作用 | 默认 |
 |---|---|---|
 | `python` | 装了 numpy 和 scipy 的 Python | `python` |
-| `styleLibrary` | 风格库目录（见下） | 不配置 |
+| `styleLibrary` | 风格库目录（见下，只读） | `./styles`（仓库自带的 342 种风格） |
+| `userStyles` | 在编辑器里新加的风格存在这里 | `library/styles` |
+| `motionLibrary` | 动效库目录：一对对 `<名称>.md` + `<名称>.mp4`，md 有「使用说明 / 合适场景 / 提示词参考」 | `./motions`（空的，见下） |
 | `skillsDir` | Claude Code 的 skill 目录 | `~/.claude/skills` |
 | `concurrency` | 渲染并发数 | 4 |
 | `port` | 端口 | 4310 |
@@ -77,7 +79,7 @@ node studio/launch.mjs --stop
 | `claude.permissionMode` | Claude 的权限模式 | `acceptEdits` |
 | `claude.maxBudgetUsd` | 单次任务花费上限（美元），0 为不限 | 0 |
 
-也可以用环境变量覆盖：`VIDEO_STUDIO_PYTHON`、`VIDEO_STUDIO_STYLES`、`VIDEO_STUDIO_SKILLS`、`VIDEO_STUDIO_CLAUDE`。
+也可以用环境变量覆盖：`VIDEO_STUDIO_PYTHON`、`VIDEO_STUDIO_STYLES`、`VIDEO_STUDIO_MOTIONS`、`VIDEO_STUDIO_SKILLS`、`VIDEO_STUDIO_CLAUDE`、`VIDEO_STUDIO_PORT`。
 
 「交给 Claude」时，Claude 只被允许读写文件、运行本工程的 `node studio/*` 脚本和 `npx tsc`。
 
@@ -92,6 +94,10 @@ node studio/launch.mjs --stop
 ```
 
 编号是字母加数字，比如 `L60`、`K10`。不配置风格库也能正常剪辑和导出，只是「风格」页是空的。
+
+**自带的风格库**：仓库里的 `styles/` 是作者整理的 342 种代码动画风格，开箱即用。双击 `styles/风格挑选.html` 可以离线浏览、筛选、勾选。其中 O 系列（98 部奥斯卡电影各一种画风）只有提示词，没有静帧（静帧是电影画面，不便公开）。各类风格的来源和许可见 `styles/许可与来源.md` 和 `styles/第三方许可/`；作者整理的部分免费使用、免费转发，**禁止包装成课程、付费 skills 或其他收费产品出售**。
+
+**动效库**：仓库里的 `motions/` 是空的，功能都在：放进你自己的参考视频和 md（格式见 `motions/README.md`），编辑器的「动效」页就能浏览，也能按口播稿给每段推荐动效。也可以在编辑器里直接添加、删除动效。
 
 ## Claude Code skill
 

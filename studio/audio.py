@@ -5,6 +5,10 @@
   out/<film>/audio/mix.wav   最终混音 = bgm × mix.bgm + sfx × mix.sfx + 原声 × mix.orig，峰值归位 + tanh 软压到 −1 dBFS
 bgm / sfx 片段带 media 字段（{id, trim, loop, fadeIn, fadeOut}）时，用素材库 films/<id>/media/ 里的音频（或视频的声音）代替合成。
 编辑器预览和最终导出都播放同一个 mix.wav，所以听到的就是导出的。
+kind 为 "sz" 的音效用守拙 SFX skill（shouzhuo-sfx：click / type / select / whoosh 四个程序化引擎）合成：
+  {id, t, kind:"sz", gain, sz:{action, ...}}，t 是动作的全片秒数（at_sec），sz 里的其他字段原样交给 render_sfx.py
+  （duration_sec、peak_at_sec 用全片秒数；key_times_sec 也是全片秒数）。所有 sz 事件一次渲染，结果放进音效分轨。
+  skill 目录按 VIDEO_STUDIO_SKILLS / studio/config.local.json 的 skillsDir 找，找不到就跳过并提示。
 用法：python -I studio/audio.py films/<id>/film.json out/<id>/audio
 """
 import json, math, os, subprocess, sys, wave
@@ -93,6 +97,44 @@ def write(path, x):
         w.setnchannels(2); w.setsampwidth(2); w.setframerate(SR)
         w.writeframes((np.clip(st, -1, 1) * 32767).astype(np.int16).T.tobytes())
 
+def shouzhuo_dir():
+    """找 shouzhuo-sfx skill 的 scripts 目录"""
+    here = os.path.dirname(os.path.abspath(__file__)); cands = []
+    if os.environ.get("VIDEO_STUDIO_SKILLS"): cands.append(os.environ["VIDEO_STUDIO_SKILLS"])
+    for name in ("config.local.json", "config.json"):
+        try: cands.append(json.load(open(os.path.join(here, name), encoding="utf-8")).get("skillsDir") or "")
+        except Exception: pass
+    cands.append("~/.claude/skills")
+    for c in cands:
+        if not c: continue
+        d = os.path.join(os.path.expanduser(c), "shouzhuo-sfx", "scripts")
+        if os.path.isfile(os.path.join(d, "render_sfx.py")): return d
+    return None
+
+def shouzhuo_render(events, D, out_dir):
+    """把 kind=sz 的事件交给 render_sfx.py 一次渲染，返回 (2, N) 立体声；时间表写到 out_dir/sz.cues.json"""
+    d = shouzhuo_dir()
+    if d is None: print("未找到 shouzhuo-sfx skill，跳过", len(events), "个 sz 音效"); return None
+    acts = []
+    for e in events:
+        a = dict(e.get("sz") or {}); a.setdefault("action", "click")
+        if "at_sec" not in a and "peak_at_sec" not in a: a["at_sec"] = e["t"]
+        for k in ("at_sec", "peak_at_sec"):
+            if k in a: a[k] = round(min(max(0.0, float(a[k])), D - 0.01), 4)
+        if "gain" in e and "gain_db" not in a: a["gain_db"] = round(20 * math.log10(max(float(e["gain"]), 1e-3)), 2)
+        a.setdefault("label", e.get("desc") or e.get("id"))
+        acts.append(a)
+    os.makedirs(out_dir, exist_ok=True)
+    out_dir = os.path.abspath(out_dir); tl = os.path.join(out_dir, "sz.actions.json"); wav = os.path.join(out_dir, "sz.wav")
+    json.dump({"duration_sec": round(D, 4), "seed": 42, "actions": acts}, open(tl, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+    r = subprocess.run([sys.executable, os.path.join(d, "render_sfx.py"), tl, "--out", wav, "--cues", os.path.join(out_dir, "sz.cues.json")], capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=d)
+    if r.returncode != 0: print("shouzhuo-sfx 渲染失败：", (r.stderr or r.stdout).strip()[-400:]); return None
+    for line in (r.stdout or "").splitlines():
+        if "[warn]" in line or line.startswith("Engines"): print("shouzhuo-sfx", line.strip())
+    with wave.open(wav, "rb") as w:
+        x = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16).astype(np.float64) / 32768.0
+    return x.reshape(-1, 2).T
+
 def main(film_path, out_dir):
     F = json.load(open(film_path, encoding="utf-8"))
     frames = sum(max(1, round(s["dur"] * F["fps"])) for s in F["shots"])
@@ -112,7 +154,13 @@ def main(film_path, out_dir):
             x = media_sig(c["media"], c["dur"], True)
             if x is not None: place(bgm, x, c["t"], c.get("gain", 1))
         elif c.get("mood"): place(bgm, bgm_clip(c["mood"], c["dur"]), c["t"], c.get("gain", 1))
+    sz = [e for e in F.get("sfx", []) if e.get("kind") == "sz"]
+    if sz:
+        x = shouzhuo_render(sz, D, out_dir)
+        # mix.sz：守拙音效整体的线性增益（压在口播下面；默认 1）
+        if x is not None: place(sfx, x, 0, float(F.get("mix", {}).get("sz", 1)))
     for e in F.get("sfx", []):
+        if e.get("kind") == "sz": continue
         if e.get("media", {}).get("id"):
             a = assets.get(e["media"]["id"]); d = float(e.get("dur") or (a or {}).get("duration") or 2)
             x = media_sig(e["media"], d)

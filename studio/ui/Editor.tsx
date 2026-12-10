@@ -5,6 +5,28 @@ import { api, clone, fmt, fmtDur, FPS, label, MediaAsset, mediaUrl, MOODS, Note,
 import { MediaPanel } from "./Media";
 import { Sel, Timeline } from "./Timeline";
 import { SkillPicker, StylePicker } from "./Pickers";
+import { MotionPicker, MotionSuggest } from "./Library";
+
+/** 镜头检查器里的动效：已选的动效 + 「选动效」弹窗；改了已做好的镜头时，一键加批注交给 Claude 按新动效重做 */
+const ShotMotions: React.FC<{ value: string[]; done: boolean; onChange: (v: string[]) => void; onRedo: () => void }> = ({ value, done, onChange, onRedo }) => {
+  const [open, setOpen] = useState(false), [dirty, setDirty] = useState(false);
+  return (
+    <div className="shot-motions">
+      <div className="row"><span className="muted small">动效</span>{value.length ? value.map((n) => <span key={n} className="chip on">{n}<i onClick={() => { onChange(value.filter((x) => x !== n)); setDirty(true); }} title="移除">✕</i></span>) : <span className="muted small">跟全片</span>}<button onClick={() => setOpen(true)}>选动效…</button></div>
+      {dirty && done && <div className="row"><span className="muted small">动效改了，画面要重做才会变</span><button className="primary" onClick={() => { onRedo(); setDirty(false); }}>加批注：按动效重做</button></div>}
+      {open && (
+        <div className="modal-bg" onClick={() => setOpen(false)}>
+          <div className="modal wide-modal" onClick={(e) => e.stopPropagation()}>
+            <h2>这个镜头的动效</h2>
+            <p className="muted small">只影响这个镜头，优先于全片的动效。风格不变，只换怎么动。</p>
+            <MotionPicker value={value} onChange={(v) => { onChange(v); setDirty(true); }} wide compact />
+            <div className="modal-actions"><button className="primary" onClick={() => setOpen(false)}>完成</button></div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
 import { loadLive } from "./live";
 
 /* 编辑器。右侧五个面板：
@@ -14,7 +36,7 @@ import { loadLive } from "./live";
    · 风格 / Skill：这支片用的风格与 skill
    · 导出：分段缓存导出，和制作完全分开 */
 
-type Tab = "inspect" | "notes" | "brief" | "style" | "skill" | "export";
+type Tab = "inspect" | "notes" | "brief" | "style" | "motion" | "skill" | "export";
 const listOf = (f: any, k: string) => (k === "shot" ? f.shots : k === "caption" ? f.captions : k === "sfx" ? f.sfx : k === "bgm" ? f.bgm : (f.notes ||= []));
 
 async function peaks(url: string, n = 1200): Promise<number[]> {
@@ -162,8 +184,8 @@ export const Editor: React.FC<{ id: string; home: () => void }> = ({ id, home })
       if ((e.target as HTMLElement).closest("input,textarea,select")) return;
       if (e.code === "Space") { e.preventDefault(); play(); }
       else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") { e.preventDefault(); e.shiftKey ? redo() : undo(); }
-      else if (e.key === "ArrowRight") player.current?.seekTo(Math.round((time + 1 / film.fps) * film.fps));
-      else if (e.key === "ArrowLeft") player.current?.seekTo(Math.max(0, Math.round((time - 1 / film.fps) * film.fps)));
+      else if (e.key === "ArrowRight") { e.preventDefault(); player.current?.seekTo(Math.round((time + 1 / film.fps) * film.fps)); }
+      else if (e.key === "ArrowLeft") { e.preventDefault(); player.current?.seekTo(Math.max(0, Math.round((time - 1 / film.fps) * film.fps))); }
       else if (e.key === "Delete" && sel) remove();
     };
     addEventListener("keydown", k); return () => removeEventListener("keydown", k);
@@ -263,7 +285,12 @@ export const Editor: React.FC<{ id: string; home: () => void }> = ({ id, home })
       const f = await api(`/api/film/${id}`); setFilm(f);
     } catch (e: any) { say("⚠ " + e.message); }
   };
-  const startExport = async () => { try { if (!saved) await saveNow(); setJob(await api(`/api/export/${id}`, {})); } catch (e: any) { say("⚠ " + e.message); } };
+  const startExport = async () => { try { if (!saved) await saveNow(); setJob(await api(`/api/export/${id}`, film.exportDir ? { outDir: film.exportDir } : {})); } catch (e: any) { say("⚠ " + e.message); } };
+  const pickExportDir = async () => {
+    try { say("在弹出的窗口里选文件夹（可能在编辑器窗口后面）"); const r = await api("/api/pick-folder", { start: film.exportDir || "" }); if (r.dir) { change((f) => { f.exportDir = r.dir; }); say("导出位置：" + r.dir); } else say("没有选文件夹"); }
+    catch (e: any) { say("⚠ " + e.message); }
+  };
+  const reveal = (path: string) => api("/api/reveal", { path }).catch((e: any) => say("⚠ " + e.message));
 
   const num = (lbl: string, v: number, on: (n: number) => void, step = 0.05, min = 0) => <label className="f"><span>{lbl}</span><input type="number" step={step} min={min} value={+(+v || 0).toFixed(3)} onChange={(e) => on(+e.target.value)} /></label>;
   const txt = (lbl: string, v: string, on: (s: string) => void, area = false, ph = "") => <label className="f"><span>{lbl}</span>{area ? <textarea value={v ?? ""} placeholder={ph} onChange={(e) => on(e.target.value)} /> : <input value={v ?? ""} placeholder={ph} onChange={(e) => on(e.target.value)} />}</label>;
@@ -297,6 +324,8 @@ export const Editor: React.FC<{ id: string; home: () => void }> = ({ id, home })
         {isMedia && MediaBox(selected, "shot")}
         {txt("描述这个镜头", selected.desc, (s) => set("desc", s), true, "画面里有什么、怎么动、要表达什么。比如：一条红色斜带从左下砸入，上面写着问题；背景是纸色。")}
         {num("时长（秒）", selected.dur, (n) => set("dur", Math.max(1 / film.fps, n)), 0.1, 0.1)}
+        {!isMedia && <ShotMotions key={selected.id} value={selected.motions || []} done={!todo} onChange={(v) => change((f) => { const s = f.shots.find((x: any) => x.id === sel!.id); if (v.length) s.motions = v; else delete s.motions; })}
+          onRedo={() => addNote(`按选的动效（${(selected.motions || []).join("、") || "全片动效"}）重做这个镜头的运动：读动效 md、看参考视频，保留现在的风格和文字`)} />}
         <div className="row"><button onClick={() => moveShot(-1)}>← 前移</button><button onClick={() => moveShot(1)}>后移 →</button></div>
         {!todo && !isMedia && (<>
           <label className="f"><span>场景代码</span><select value={selected.scene} onChange={(e) => set("scene", e.target.value, false)}>{[selected.scene, ...scenes.filter((s) => s !== selected.scene)].map((s) => <option key={s}>{s}</option>)}</select></label>
@@ -363,6 +392,7 @@ export const Editor: React.FC<{ id: string; home: () => void }> = ({ id, home })
         <button className={worker.via === "desktop" ? "on" : ""} onClick={() => setWorker({ via: "desktop" })}>Claude Desktop<i className={"dot " + (desk ? "on" : "")} title={desk ? "已连接，正在等任务" : "未连接"} /></button>
         <button className={worker.via === "background" ? "on" : ""} onClick={() => setWorker({ via: "background" })}>后台 Claude Code</button>
       </div>
+      {worker.via === "desktop" && <DesktopConnect online={desk} />}
       {worker.via === "desktop" ? (
         <div className="muted small">{desk
           ? "已连接：点「交给 Claude」后，你在 Desktop 里正在对话的 Claude 会接手，用它当前的模型和强度，你能在对话里看着它做。"
@@ -395,7 +425,7 @@ export const Editor: React.FC<{ id: string; home: () => void }> = ({ id, home })
   const todoShots = film.shots.filter((s: any) => !s.scene && !s.media?.id).length;
   const b = film.brief || {};
   const cachedCount = film.shots.filter((s: any) => cached[s.id]).length;
-  const TABS: [Tab, string][] = [["inspect", "检查器"], ["notes", `批注${openN ? " " + openN : ""}`], ["brief", "制作单"], ["style", `风格${film.styles?.length ? " " + film.styles.length : ""}`], ["skill", `Skill${film.skills?.length ? " " + film.skills.length : ""}`], ["export", "导出"]];
+  const TABS: [Tab, string][] = [["inspect", "检查器"], ["notes", `批注${openN ? " " + openN : ""}`], ["brief", "制作单"], ["style", `风格${film.styles?.length ? " " + film.styles.length : ""}`], ["motion", `动效${film.motions?.length ? " " + film.motions.length : ""}`], ["skill", `Skill${film.skills?.length ? " " + film.skills.length : ""}`], ["export", "导出"]];
 
   return (
     <div className="app">
@@ -504,6 +534,12 @@ export const Editor: React.FC<{ id: string; home: () => void }> = ({ id, home })
               <p className="muted small">这支片用的风格，可多选，先选的优先。</p>
               <StylePicker value={film.styles || []} onChange={(v) => change((f) => { f.styles = v; })} />
             </>)}
+            {tab === "motion" && (<>
+              <h3>动效</h3>
+              <p className="muted small">全片用的动效（可多选，先选的优先）。风格决定长什么样，动效决定怎么动。某个镜头想单独换，在检查器里给它选。</p>
+              <details className="sug-box"><summary>按口播稿推荐</summary><MotionSuggest film={id} value={film.motions || []} onChange={(v) => change((f) => { f.motions = v; })} /></details>
+              <MotionPicker value={film.motions || []} onChange={(v) => change((f) => { f.motions = v; })} manage />
+            </>)}
             {tab === "skill" && (<>
               <h3>Skill</h3>
               <p className="muted small">Claude 做这支片时会调用的 skill。</p>
@@ -515,13 +551,23 @@ export const Editor: React.FC<{ id: string; home: () => void }> = ({ id, home })
               <p className="muted small">只重渲改过的镜头（带 ● 的），其余从缓存拼接。待制作的镜头（✎）会导出成描述卡片。</p>
               <div className="shotlist">{film.shots.map((s: any) => <div key={s.id} className={!s.scene && !s.media?.id ? "todo" : cached[s.id] ? "ok" : "dirty"}>{!s.scene && !s.media?.id ? "✎" : cached[s.id] ? "✓" : "●"} {s.id} · {s.scene || (s.media?.id ? "素材 " + (assetOf(s.media.id)?.name || s.media.id) : "待制作")} · {s.dur}s</div>)}</div>
               <div className="muted small">缓存 {cachedCount}/{film.shots.length} · {film.width}×{film.height} · {film.fps} fps</div>
+              <div className="exportdir">
+                <div className="muted small">保存位置</div>
+                <div className="row">
+                  <input value={film.exportDir || ""} placeholder="默认：工程里的 out/ 文件夹" onChange={(e) => change((f) => { f.exportDir = e.target.value.trim() || undefined; }, "exportDir")} spellCheck={false} />
+                  <button onClick={pickExportDir} disabled={job?.status === "running"}>选择…</button>
+                  {film.exportDir && <button title="改回默认位置" onClick={() => change((f) => { delete f.exportDir; })}>✕</button>}
+                </div>
+                <div className="muted small">{film.exportDir ? "导出后另存一份到这里，文件名是片名 + 时间；工程里的 out/ 也会留一份" : "只保存在工程的 out/ 里"}</div>
+              </div>
               <button className="primary wide" onClick={startExport} disabled={job?.status === "running" || !film.shots.length}>{job?.status === "running" ? "导出中…" : "导出视频"}</button>
               {job && job.film === id && (<div className="job">
                 <div className="bar"><i style={{ width: `${Math.round((job.progress || 0) * 100)}%` }} /></div>
                 <div>{job.phase} · {Math.round((job.progress || 0) * 100)}%</div>
                 {job.status === "running" && <button onClick={() => api("/api/job/cancel", {})}>取消</button>}
                 {job.error && <div className="error">{job.error}</div>}
-                {job.result && <div>✓ 用时 {job.result.seconds.toFixed(1)} 秒 · 重渲 {job.result.rendered.length} 个 · 复用 {job.result.reused.length} 个<br /><a href={job.result.url} target="_blank">打开成片</a> <span className="muted small">{job.result.file}</span></div>}
+                {job.result && <div>✓ 用时 {job.result.seconds.toFixed(1)} 秒 · 重渲 {job.result.rendered.length} 个 · 复用 {job.result.reused.length} 个<br /><a href={job.result.url} target="_blank">打开成片</a> <span className="muted small">{job.result.file}</span>
+                  {job.result.saved && <div className="small">已保存到 <span className="mono">{job.result.saved}</span> <button className="link" onClick={() => reveal(job.result.saved)}>在文件夹中显示</button></div>}</div>}
                 <pre>{(job.log || []).join("\n")}</pre>
               </div>)}
             </>)}
@@ -539,6 +585,36 @@ export const Editor: React.FC<{ id: string; home: () => void }> = ({ id, home })
           useAsset(a, kind, t);
         }}
         onSeek={seek} onSelect={(s) => { setSel(s); if (s && tab !== "notes") setTab("inspect"); }} onChange={change} />
+    </div>
+  );
+};
+
+/** 「连接 Claude Desktop」按钮：用 claude:// 深链打开 Desktop 的 Code 页并预填「连接 Video Studio」，
+ *  然后看 /api/desktop 的心跳，Claude 开始等任务就显示「已连接」。 */
+const DesktopConnect: React.FC<{ online: boolean }> = ({ online }) => {
+  const [state, setState] = useState<"idle" | "waiting" | "timeout">("idle");
+  const [since, setSince] = useState(0);
+  useEffect(() => { if (online) setState("idle"); }, [online]);
+  useEffect(() => {
+    if (state !== "waiting") return;
+    const tm = setTimeout(() => setState("timeout"), 120000);
+    return () => clearTimeout(tm);
+  }, [state, since]);
+  const connect = async () => {
+    try {
+      const { url } = await fetch("/api/desktop/link").then((r) => r.json());
+      navigator.clipboard?.writeText("连接 Video Studio").catch(() => {});
+      window.location.href = url;
+      setSince(Date.now()); setState("waiting");
+    } catch { setState("timeout"); }
+  };
+  return (
+    <div className={"desk-connect" + (online ? " ok" : "")}>
+      {online
+        ? <span className="desk-ok"><i className="dot on" />已连接 Claude Desktop</span>
+        : <button className="primary" onClick={connect} disabled={state === "waiting"}>{state === "waiting" ? "等待 Claude 接入…" : "连接 Claude Desktop"}</button>}
+      {!online && state === "waiting" && <span className="muted small">已打开 Claude Desktop，并预填了「连接 Video Studio」。确认工程文件夹后按回车发送，接上后这里会变成「已连接」。</span>}
+      {!online && state === "timeout" && <span className="muted small">还没连上。如果 Desktop 没弹出来，手动打开它，在 Code 里发送「连接 Video Studio」（已复制到剪贴板）。<a onClick={connect}>重试</a></span>}
     </div>
   );
 };

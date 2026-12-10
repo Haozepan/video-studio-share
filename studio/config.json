@@ -1,7 +1,7 @@
 {
   "port": 4310,
   "python": "python",
-  "styleLibrary": "",
+  "styleLibrary": "./styles",
   "skillsDir": "~/.claude/skills",
   "concurrency": 4,
   "claude": {
@@ -9,5 +9,7 @@
     "model": "",
     "permissionMode": "acceptEdits",
     "maxBudgetUsd": 0
-  }
+  },
+  "userStyles": "library/styles",
+  "motionLibrary": "./motions"
 }

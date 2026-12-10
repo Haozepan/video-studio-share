@@ -32,13 +32,13 @@ export function sizeFor(ratio, res) {
 }
 
 /** 新片：完全空白。没有镜头、字幕、音效，也没有场景代码。 */
-export function blankFilm({ title = "未命名", ratio = "16:9", resolution = "1080p", fps = 30, duration = 60, styles = [], skills = [], topic = "" } = {}) {
+export function blankFilm({ title = "未命名", ratio = "16:9", resolution = "1080p", fps = 30, duration = 60, styles = [], skills = [], motions = [], topic = "" } = {}) {
   const { width, height } = sizeFor(ratio, resolution);
   return {
     version: 2, title, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
     fps, width, height, palette: {},
     brief: { topic, duration, ratio, resolution, fps, audience: "", platform: "", narration: "none", subtitles: "bottom", music: "synth", sfx: "synth", pace: "medium", language: "zh", extra: "" },
-    styles, skills, shots: [], captions: [], sfx: [], bgm: [], notes: [],
+    styles, skills, motions, shots: [], captions: [], sfx: [], bgm: [], notes: [],
     mix: { bgm: 1, sfx: 1, muteBgm: false, muteSfx: false },
   };
 }

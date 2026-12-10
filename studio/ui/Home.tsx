@@ -1,13 +1,15 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { api, fmtDate, fmtShort, fmtSize, FPS, RATIOS, RESOLUTIONS } from "./api";
 import { SkillPicker, StylePicker, useLibrary } from "./Pickers";
+import { MotionPicker, MotionSuggest, useMotions } from "./Library";
 
-/* 主页：开始创作 / 预选（风格、skill）/ 本地草稿。
+/* 主页：开始创作 / 预选（风格、动效、skill）/ 本地草稿。风格库、动效库的增删也在预选页里。
    预选存在 studio/prefs.json，新建草稿时自动带上；每支草稿以后也能在编辑器里单独改。 */
 
+type Prefs = { styles: string[]; skills: string[]; motions: string[] };
 type Draft = { id: string; title: string; width: number; height: number; fps: number; duration: number; shots: number; todo: number; notes: number; styles: string[]; updatedAt: string; exported: boolean; size: number; thumb: string | null };
 
-const NewDialog: React.FC<{ prefs: { styles: string[]; skills: string[] }; onClose: () => void; onCreated: (id: string) => void }> = ({ prefs, onClose, onCreated }) => {
+const NewDialog: React.FC<{ prefs: Prefs; onClose: () => void; onCreated: (id: string) => void }> = ({ prefs, onClose, onCreated }) => {
   const [f, setF] = useState({ title: "", topic: "", duration: 60, ratio: "16:9", resolution: "1080p", fps: 30 });
   const [err, setErr] = useState("");
   const create = async () => {
@@ -27,7 +29,7 @@ const NewDialog: React.FC<{ prefs: { styles: string[]; skills: string[] }; onClo
           <label className="f"><span>分辨率</span><select value={f.resolution} onChange={(e) => set("resolution", e.target.value)}>{RESOLUTIONS.map((r) => <option key={r}>{r}</option>)}</select></label>
           <label className="f"><span>帧率</span><select value={f.fps} onChange={(e) => set("fps", +e.target.value)}>{FPS.map((r) => <option key={r} value={r}>{r} fps</option>)}</select></label>
         </div>
-        <div className="muted small">将带上预选：风格 {prefs.styles.length ? prefs.styles.join("、") : "无"} · skill {prefs.skills.length ? prefs.skills.join("、") : "无"}</div>
+        <div className="muted small">将带上预选：风格 {prefs.styles.length ? prefs.styles.join("、") : "无"} · 动效 {prefs.motions?.length ? prefs.motions.join("、") : "无"} · skill {prefs.skills.length ? prefs.skills.join("、") : "无"}</div>
         {err && <div className="error">{err}</div>}
         <div className="modal-actions"><button onClick={onClose}>取消</button><button className="primary" onClick={create}>创建空白草稿</button></div>
       </div>
@@ -37,13 +39,15 @@ const NewDialog: React.FC<{ prefs: { styles: string[]; skills: string[] }; onClo
 
 export const Home: React.FC<{ open: (id: string) => void }> = ({ open }) => {
   const [drafts, setDrafts] = useState<Draft[]>([]);
-  const [prefs, setPrefs] = useState<{ styles: string[]; skills: string[] }>({ styles: [], skills: [] });
-  const [page, setPage] = useState<"home" | "styles" | "skills">("home");
+  const [prefs, setPrefs] = useState<Prefs>({ styles: [], skills: [], motions: [] });
+  const [page, setPage] = useState<"home" | "styles" | "motions" | "skills">("home");
   const [q, setQ] = useState(""), [sort, setSort] = useState<"time" | "name">("time"), [view, setView] = useState<"grid" | "list">("grid");
   const [creating, setCreating] = useState(false), [menu, setMenu] = useState<string | null>(null), [msg, setMsg] = useState("");
   const lib = useLibrary();
+  const mlib = useMotions();
+  const motionThumb = (n: string) => mlib.motions.find((m) => m.name === n)?.thumb;
   const reload = () => api("/api/films").then((d) => setDrafts(d.films));
-  useEffect(() => { reload(); api("/api/prefs").then(setPrefs); }, []);
+  useEffect(() => { reload(); api("/api/prefs").then((p) => setPrefs({ motions: [], ...p })); }, []);
   const savePrefs = (p: typeof prefs) => { setPrefs(p); api("/api/prefs", p); };
 
   const shown = useMemo(() => drafts.filter((d) => !q || d.title.toLowerCase().includes(q.toLowerCase()))
@@ -67,6 +71,7 @@ export const Home: React.FC<{ open: (id: string) => void }> = ({ open }) => {
         <nav>
           <button className={page === "home" ? "on" : ""} onClick={() => setPage("home")}><i>⌂</i>首页</button>
           <button className={page === "styles" ? "on" : ""} onClick={() => setPage("styles")}><i>◐</i>风格预选{prefs.styles.length ? <b>{prefs.styles.length}</b> : null}</button>
+          <button className={page === "motions" ? "on" : ""} onClick={() => setPage("motions")}><i>≋</i>动效预选{prefs.motions.length ? <b>{prefs.motions.length}</b> : null}</button>
           <button className={page === "skills" ? "on" : ""} onClick={() => setPage("skills")}><i>✦</i>Skill 预选{prefs.skills.length ? <b>{prefs.skills.length}</b> : null}</button>
         </nav>
         <div className="side-foot muted small">草稿 {drafts.length} 个<br />预选会自动带进新建的草稿</div>
@@ -86,6 +91,15 @@ export const Home: React.FC<{ open: (id: string) => void }> = ({ open }) => {
                   <div className="preset-style" key={id}>{styleImg(id) ? <img src={styleImg(id)!} /> : <div className="noimg">{id}</div>}<span><b>{id}</b> {styleName(id)}</span></div>
                 )) : <div className="preset-empty">{lib.error ? lib.error : "点这里从风格库里挑"}</div>}
                 {prefs.styles.length > 4 && <div className="preset-more">+{prefs.styles.length - 4}</div>}
+              </div>
+            </div>
+            <div className="preset-card" onClick={() => setPage("motions")}>
+              <div className="preset-h"><span>动效预选</span><span className="muted small">{prefs.motions.length ? `${prefs.motions.length} 个` : "未选：由 Claude 按口播配"}</span></div>
+              <div className="preset-body">
+                {prefs.motions.length ? prefs.motions.slice(0, 4).map((n) => (
+                  <div className="preset-style" key={n}>{motionThumb(n) ? <img src={motionThumb(n)!} /> : <div className="noimg">{n}</div>}<span>{n}</span></div>
+                )) : <div className="preset-empty">{mlib.error ? mlib.error : "点这里按口播稿预选动效"}</div>}
+                {prefs.motions.length > 4 && <div className="preset-more">+{prefs.motions.length - 4}</div>}
               </div>
             </div>
             <div className="preset-card" onClick={() => setPage("skills")}>
@@ -135,8 +149,16 @@ export const Home: React.FC<{ open: (id: string) => void }> = ({ open }) => {
 
         {page === "styles" && (<>
           <h2>风格预选</h2>
-          <p className="muted">选好的风格会显示在首页，新建草稿时自动带上。可多选，先选的优先。</p>
-          <StylePicker value={prefs.styles} onChange={(v) => savePrefs({ ...prefs, styles: v })} wide />
+          <p className="muted">选好的风格会显示在首页，新建草稿时自动带上。可多选，先选的优先。「＋ 增加风格」加入自己的风格（md + 示意图）；卡片右上角 ✕ 删除。</p>
+          <StylePicker value={prefs.styles} onChange={(v) => savePrefs({ ...prefs, styles: v })} wide manage />
+        </>)}
+        {page === "motions" && (<>
+          <h2>动效预选</h2>
+          <p className="muted">风格决定画面长什么样，动效决定它怎么动。选好的动效新建草稿时自动带上；制作中不满意，可以在编辑器的「动效」页或镜头检查器里换。卡片悬停预览，ⓘ 看参考视频和说明。</p>
+          <h3>按口播稿推荐</h3>
+          <MotionSuggest value={prefs.motions} onChange={(v) => savePrefs({ ...prefs, motions: v })} />
+          <h3>动效库</h3>
+          <MotionPicker value={prefs.motions} onChange={(v) => savePrefs({ ...prefs, motions: v })} wide manage />
         </>)}
         {page === "skills" && (<>
           <h2>Skill 预选</h2>

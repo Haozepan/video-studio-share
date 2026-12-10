@@ -15,7 +15,7 @@ export const uid = (p: string, list: any[]) => { let i = list.length + 1; while 
 export const RATIOS = ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"] as const;
 export const RESOLUTIONS = ["720p", "1080p", "1440p", "4K"] as const;
 export const FPS = [24, 25, 30, 50, 60] as const;
-export const SFX_KINDS: [string, string][] = [["boom", "低频重击"], ["slam", "砸入"], ["whoosh", "嗖（转场）"], ["tick", "嘀嗒"], ["glass", "玻璃音"], ["click", "点击"], ["rise", "上升扫频"]];
+export const SFX_KINDS: [string, string][] = [["boom", "低频重击"], ["slam", "砸入"], ["whoosh", "嗖（转场）"], ["tick", "嘀嗒"], ["glass", "玻璃音"], ["click", "点击"], ["rise", "上升扫频"], ["sz", "守拙动作音（click/type/select/whoosh）"]];
 export const MOODS: [string, string][] = [["pulse", "律动（八分音型）"], ["resolve", "收束（长和弦）"], ["drone", "铺底（低音长持续）"]];
 export const label = (pairs: [string, string][], v: string) => pairs.find((p) => p[0] === v)?.[1] || v;
 

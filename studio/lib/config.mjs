@@ -21,11 +21,13 @@ export function loadConfig() {
     ...(process.env.VIDEO_STUDIO_PYTHON ? { python: process.env.VIDEO_STUDIO_PYTHON } : {}),
     ...(process.env.VIDEO_STUDIO_STYLES ? { styleLibrary: process.env.VIDEO_STUDIO_STYLES } : {}),
     ...(process.env.VIDEO_STUDIO_SKILLS ? { skillsDir: process.env.VIDEO_STUDIO_SKILLS } : {}),
+    ...(process.env.VIDEO_STUDIO_MOTIONS ? { motionLibrary: process.env.VIDEO_STUDIO_MOTIONS } : {}),
+    ...(process.env.VIDEO_STUDIO_PORT ? { port: +process.env.VIDEO_STUDIO_PORT } : {}),
   };
-  const c = { port: 4310, python: "python", styleLibrary: "", skillsDir: "~/.claude/skills", concurrency: 4, ...base, ...local, ...env };
+  const c = { port: 4310, python: "python", styleLibrary: "", userStyles: "library/styles", motionLibrary: "", skillsDir: "~/.claude/skills", concurrency: 4, ...base, ...local, ...env };
   c.claude = { command: "claude", model: "", effort: "", permissionMode: "acceptEdits", maxBudgetUsd: 0, ...(base.claude || {}), ...(local.claude || {}) };
   if (process.env.VIDEO_STUDIO_CLAUDE) c.claude.command = process.env.VIDEO_STUDIO_CLAUDE;
-  for (const k of ["python", "styleLibrary", "skillsDir"]) {
+  for (const k of ["python", "styleLibrary", "userStyles", "motionLibrary", "skillsDir"]) {
     const v = expand(c[k]);
     // 只把看起来像路径的值做相对解析；"python" / "python3" 这种命令名保持原样
     c[k] = v && (v.includes("/") || v.includes("\\")) && !path.isAbsolute(v) ? path.resolve(ROOT, v) : v;

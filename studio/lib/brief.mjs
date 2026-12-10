@@ -7,7 +7,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { filmDir, filmScenes } from "./films.mjs";
-import { listSkills, listStyles } from "./library.mjs";
+import { listAllStyles, listMotions, listSkills } from "./library.mjs";
 import { listAssets } from "./media.mjs";
 
 const KIND = { image: "图片", video: "视频", audio: "音频", text: "文字稿" };
@@ -61,9 +61,33 @@ export function describeTarget(film, note) {
   return `镜头 ${s.id}（${fmt(s.t0)}–${fmt(s.t1)}，${s.scene ? "场景 " + s.scene : s.media?.id ? "素材 " + s.media.id : "场景 未制作"}）${s.desc ? "：" + s.desc : ""}`;
 }
 
+/** 动效：全片选的 + 每个镜头单独指定的。动效库只读，每条有 md（手法）和参考视频。 */
+function motionsMarkdown(film, motions, cfg) {
+  const root = (cfg.motionLibrary || "").split(path.sep).join("/");
+  const script = path.join(cfg.skillsDir || "~/.claude/skills", "motion-matcher", "scripts", "match_motions.py").split(path.sep).join("/");
+  const line = (n) => {
+    const m = motions.find((x) => x.name === n);
+    if (!m) return `- **${n}**（动效库里没找到）`;
+    const video = m.video ? `；参考视频：\`${root}/${decodeURIComponent(m.video.slice("/motion/".length))}\`` : "";
+    return `- **${n}** — ${m.usage.split(/\r?\n/)[0].slice(0, 120)}\n  md：\`${root}/${n}.md\`${video}`;
+  };
+  const whole = film.motions || [];
+  const per = (film.shots || []).filter((s) => s.motions?.length);
+  const extra = [...new Set(per.flatMap((s) => s.motions))].filter((n) => !whole.includes(n));
+  const total = new Set([...whole, ...extra]).size;
+  return `## 动效（${total} 个）
+
+${whole.length ? "全片：\n\n" + whole.map(line).join("\n") : "全片：（未选，由导演按口播配，用 motion-matcher skill 给每段挑动效）"}
+${per.length ? "\n镜头单独指定的（优先于全片的）：\n\n" + per.map((s) => `- 镜头 ${s.id}：${s.motions.join("、")}`).join("\n") + (extra.length ? "\n\n" + extra.map(line).join("\n") : "") + "\n" : ""}
+动效决定画面**怎么动**，风格决定画面**长什么样**：只借参考的运动方式（进场、节奏、转场、强调、缓动曲线），配色、字体、质感保持上面的风格。
+开工前对每个动效读 md，并抽参考视频的帧看清楚它怎么动：\`python -X utf8 ${script} frames <名称>\`。规则见 motion-matcher skill。
+`;
+}
+
 export function briefMarkdown(id, film, cfg) {
   const b = film.brief || {};
-  const styles = listStyles(cfg.styleLibrary).styles || [];
+  const styles = listAllStyles(cfg.styleLibrary, cfg.userStyles, []).styles || [];
+  const motions = listMotions(cfg.motionLibrary).motions || [];
   const skills = listSkills(cfg.skillsDir);
   const st = (film.styles || []).map((s) => styles.find((x) => x.id === s) || { id: s, name: "（风格库里没找到）", group: "" });
   const sk = (film.skills || []).map((s) => skills.find((x) => x.id === s) || { id: s, description: "（没安装）" });
@@ -107,13 +131,14 @@ ${st.map((s) => `- **${s.id} ${s.name}**${s.group ? `（${s.group}）` : ""}${s.
 ${st.length > 1 ? "\n选了多个风格时，把它们融成一套统一的视觉语言，不要一章一个风格（除非补充要求里另有说明）。\n" : ""}
 ${libNote}${fyNote}
 
+${motionsMarkdown(film, motions, cfg)}
 ## 使用的 skill
 
 ${sk.map((s) => `- **${s.id}** — ${(s.description || "").slice(0, 140)}${(s.description || "").length > 140 ? "…" : ""}`).join("\n") || "- （未选）"}
 
 ## 镜头表（${shots.length} 个）
 
-${shots.length ? "| # | id | 时间 | 时长 | 场景 | 描述 |\n|---|---|---|---|---|---|\n" + shots.map((s, i) => `| ${i + 1} | ${s.id} | ${fmt(s.t0)} | ${s.dur.toFixed(1)}s | ${s.scene || (s.media?.id ? "素材 `" + s.media.id + "`" : "**待制作**")} | ${(s.desc || "").replace(/\|/g, "／").replace(/\n/g, " ") || "（无描述）"} |`).join("\n") : "（还没有镜头。按上面的需求从头设计分镜。）"}
+${shots.length ? "| # | id | 时间 | 时长 | 场景 | 描述 |\n|---|---|---|---|---|---|\n" + shots.map((s, i) => `| ${i + 1} | ${s.id} | ${fmt(s.t0)} | ${s.dur.toFixed(1)}s | ${s.scene || (s.media?.id ? "素材 `" + s.media.id + "`" : "**待制作**")} | ${(s.desc || "").replace(/\|/g, "／").replace(/\n/g, " ") || "（无描述）"}${s.motions?.length ? `<br>**动效：${s.motions.join("、")}**` : ""} |`).join("\n") : "（还没有镜头。按上面的需求从头设计分镜。）"}
 
 已有场景代码：${scenes.length ? scenes.map((s) => "`" + s + "`").join("、") : "无"}
 
@@ -133,6 +158,15 @@ ${shots.length ? "| # | id | 时间 | 时长 | 场景 | 描述 |\n|---|---|---|-
 `;
 }
 
+/** 批注锚定的镜头（或段落覆盖的镜头）在编辑器里选了动效：提醒 Claude 照这个动效改 */
+function shotMotions(film, n) {
+  const shots = shotTimes(film);
+  const hit = n.target?.kind === "shot" ? shots.filter((s) => s.id === n.target.id)
+    : n.target?.kind === "range" ? shots.filter((s) => s.t1 > (n.t ?? 0) && s.t0 < (n.t1 ?? n.t ?? 0)) : [];
+  const lines = hit.filter((s) => s.motions?.length).map((s) => `镜头 ${s.id} 指定的动效：${s.motions.join("、")}`);
+  return lines.length ? `\n${lines.join("\n")}（用 motion-matcher skill 读 md、看参考视频，按它的运动方式改，风格不变）\n` : "";
+}
+
 export function tasksMarkdown(id, film) {
   const open = (film.notes || []).filter((n) => n.status === "queued");
   return `# 修改单 · ${film.title}
@@ -143,7 +177,7 @@ export function tasksMarkdown(id, film) {
 ${open.length ? open.map((n, i) => `## ${i + 1}. [${n.id}] ${fmt(n.t ?? 0)}${n.t1 != null ? "–" + fmt(n.t1) : ""} · ${describeTarget(film, n)}
 
 ${n.text}
-${n.scope ? `\n改动范围：${{ visual: "只改画面", audio: "只改声音", text: "只改文字", any: "不限" }[n.scope] || n.scope}` : ""}
+${shotMotions(film, n)}${n.scope ? `\n改动范围：${{ visual: "只改画面", audio: "只改声音", text: "只改文字", any: "不限" }[n.scope] || n.scope}` : ""}
 `).join("\n") : "（没有待处理的批注）"}
 
 ${listAssets(id).length ? `## 用户的素材\n\n${assetsMarkdown(id)}\n\n批注里提到的素材（按名称或 id）照着用。用法见 \`skill/SKILL.md\` 的「素材库」。\n\n` : ""}## 处理完之后
